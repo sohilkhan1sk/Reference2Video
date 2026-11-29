@@ -1181,6 +1181,12 @@ function projectManagerStatus(message,isError){
  el.textContent=message;
  el.classList.toggle('is-error',Boolean(isError));
 }
+function projectAutosaveStatus(message,isError){
+ const el=document.getElementById('projectAutosaveStatus');
+ if(!el)return;
+ el.textContent=message;
+ el.classList.toggle('is-error',Boolean(isError));
+}
 function projectManagerApi(){
  const api=window.Reference2VideoProjectManager;
  if(!api)throw new Error('Project manager module did not load. Refresh the page and try again.');
@@ -1461,10 +1467,10 @@ if(window.Reference2VideoProjectAutosave?.createProjectAutosave){
   isEnabled:()=>Boolean(activeProjectId&&currentData),
   save:()=>saveProjectSnapshot(),
   onState:state=>{
-   if(state.status==='pending')projectManagerStatus('Unsaved changes · auto-saving locally…');
-   else if(state.status==='saving')projectManagerStatus('Saving project changes to this browser…');
-   else if(state.status==='saved')projectManagerStatus('Auto-saved locally at '+new Date().toLocaleTimeString()+'. Export a project JSON backup to move it to another device.');
-   else if(state.status==='error')projectManagerStatus('Auto-save failed: '+(state.error?.message||'browser storage is unavailable')+'. Click Save project or export a JSON backup.',true);
+   if(state.status==='pending')projectAutosaveStatus('Unsaved changes · auto-saving locally…');
+   else if(state.status==='saving')projectAutosaveStatus('Saving project changes to this browser…');
+   else if(state.status==='saved')projectAutosaveStatus('Auto-saved locally at '+new Date().toLocaleTimeString()+'. Export a project JSON backup to move it to another device.');
+   else if(state.status==='error')projectAutosaveStatus('Auto-save failed: '+(state.error?.message||'browser storage is unavailable')+'. Click Save project or export a JSON backup.',true);
   }
  });
 }else{
