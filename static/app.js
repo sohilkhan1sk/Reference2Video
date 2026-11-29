@@ -1131,11 +1131,14 @@ async function createBothAssemblies(){
  if(!window.confirm('Export both 16:9 landscape and 9:16 portrait MP4s using the current scene queue, trims, transitions, audio and subtitles?\n\nReference2Video will run two FFmpeg exports sequentially to avoid competing for server CPU and memory. This does not call a paid AI provider. The two files use storage space separately.'))return;
 
  const originalAspect=select.value||'16:9';
+ const panel=document.querySelector('.assembly-panel');
+ const previousPointerEvents=panel?.style.pointerEvents||'';
  const controls=Array.from(document.querySelectorAll('.assembly-panel input, .assembly-panel select, .assembly-panel textarea, .assembly-panel button'));
  const previousDisabled=controls.map(control=>control.disabled);
  const mainButton=document.getElementById('assembleBtn');
  root.innerHTML='<div class="batch-assembly-grid"><section class="batch-assembly-card"><h3>16:9 · Landscape</h3><div id="assemblyOutputLandscape" class="batch-assembly-result"><small>Waiting to start…</small></div></section><section class="batch-assembly-card"><h3>9:16 · Portrait</h3><div id="assemblyOutputPortrait" class="batch-assembly-result"><small>Waiting to start…</small></div></section></div>';
  controls.forEach(control=>{control.disabled=true;});
+ if(panel)panel.style.pointerEvents='none';
  if(status)status.textContent='Preparing two sequential FFmpeg exports. Editing controls are temporarily locked so both outputs use the same settings.';
 
  let results=[];
@@ -1157,6 +1160,7 @@ async function createBothAssemblies(){
   select.value=originalAspect;
   renderAssemblyVideoPreview();
   controls.forEach((control,index)=>{control.disabled=previousDisabled[index];});
+  if(panel)panel.style.pointerEvents=previousPointerEvents;
   if(mainButton)mainButton.disabled=!assemblyQueue.length||!assemblyQueue.every(id=>recentJobsById[id]?.artifact_available);
   trigger.disabled=!assemblyQueue.length||!assemblyQueue.every(id=>recentJobsById[id]?.artifact_available);
  }
