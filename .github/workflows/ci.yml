@@ -22,7 +22,7 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python modules
-        run: python -m compileall -q app.py assembly.py subtitle_tracks.py job_store.py media_store.py media_probe.py tests
+        run: python -m compileall -q app.py assembly.py subtitle_tracks.py job_store.py project_library.py media_store.py media_probe.py tests
       - name: Run storage and assembly regression tests
         run: python -m unittest discover -s tests -v
       - name: Check browser JavaScript syntax
@@ -31,6 +31,10 @@ jobs:
         run: node --check static/project_manager.js
       - name: Test project save, restore and portable JSON
         run: node --test tests/test_project_manager.js
+      - name: Check private project cloud client syntax
+        run: node --check static/project_cloud.js
+      - name: Test private project cloud client requests and conflicts
+        run: node --test tests/test_project_cloud.js
       - name: Check project autosave module syntax
         run: node --check static/project_autosave.js
       - name: Test debounced project autosave and failure recovery
