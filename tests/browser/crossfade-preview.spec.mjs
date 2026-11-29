@@ -410,3 +410,55 @@ test("debounced autosave preserves active project edits after reload", async ({ 
   await page.locator("#openProjectBtn").click();
   await expect(page.locator("#scenes textarea[data-k='video_prompt']")).toHaveValue("Autosaved prompt after the first manual save");
 });
+
+
+test("exports both aspect ratios sequentially and keeps separate result cards", async ({ page }) => {
+  const submitted = [];
+  page.on("dialog", dialog => dialog.accept());
+  await page.route("**/api/assemble", async route => {
+    const body = route.request().postData() || "";
+    const match = body.match(/name="aspect_ratio"\\r\\n\\r\\n(16:9|9:16)/);
+    const aspect = match?.[1] || "";
+    submitted.push(aspect);
+    const assemblyId = aspect === "16:9" ? "batch-landscape" : "batch-portrait";
+    await route.fulfill({
+      status: 202,
+      contentType: "application/json",
+      body: JSON.stringify({ assembly_id: assemblyId, status: "PROCESSING" })
+    });
+  });
+  await page.route("**/api/assemble/**", async route => {
+    const assemblyId = new URL(route.request().url()).pathname.split("/").pop();
+    const aspect = assemblyId === "batch-landscape" ? "16:9" : "9:16";
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        status: "COMPLETED",
+        message: "Export complete",
+        aspect_ratio: aspect,
+        source_count: 2,
+        final_duration_seconds: 5.5,
+        crossfade_count: 1,
+        has_voiceover: false,
+        has_music: false,
+        sound_effect_count: 0,
+        subtitle_count: 0,
+        video_url: "/fixture/red.mp4",
+        download_url: "/fixture/red.mp4",
+        storage_backend: "local"
+      })
+    });
+  });
+  await openStudio(page, "9:16");
+  await expect(page.locator("#assembleBothBtn")).toBeEnabled();
+  await page.locator("#assembleBothBtn").click();
+
+  await expect(page.locator("#assemblyOutputLandscape video")).toBeVisible();
+  await expect(page.locator("#assemblyOutputPortrait video")).toBeVisible();
+  expect(submitted).toEqual(["16:9", "9:16"]);
+  await expect(page.locator("#assemblyAspect")).toHaveValue("9:16");
+  await expect(page.locator("#assemblyAspect")).toBeEnabled();
+  await expect(page.locator("#assembleBothBtn")).toBeEnabled();
+  await expect(page.locator("#assemblyStatus")).toContainText("Both exports completed");
+});
