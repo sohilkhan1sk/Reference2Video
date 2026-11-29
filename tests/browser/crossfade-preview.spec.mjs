@@ -394,7 +394,7 @@ test("debounced autosave preserves active project edits after reload", async ({ 
   await page.locator("#saveProjectBtn").click();
   await expect(page.locator("#projectManagerStatus")).toContainText("Saved on this browser");
   await page.locator("#scenes textarea[data-k='video_prompt']").fill("Autosaved prompt after the first manual save");
-  await expect(page.locator("#projectManagerStatus")).toContainText("Unsaved changes");
+  await expect(page.locator("#projectAutosaveStatus")).toContainText("Unsaved changes");
 
   await expect.poll(() => page.evaluate(() => {
     const api = window.Reference2VideoProjectManager;
@@ -402,7 +402,7 @@ test("debounced autosave preserves active project edits after reload", async ({ 
     if (!saved) return "";
     return api.loadProject(localStorage, saved.project_id).state.storyboard.ideas[0].scenes[0].video_prompt;
   }), { timeout: 5000 }).toBe("Autosaved prompt after the first manual save");
-  await expect(page.locator("#projectManagerStatus")).toContainText("Auto-saved locally");
+  await expect(page.locator("#projectAutosaveStatus")).toContainText("Auto-saved locally");
 
   await page.reload();
   await expect(page.locator("#savedProjects option")).toHaveCount(2);
