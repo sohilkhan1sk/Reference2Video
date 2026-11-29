@@ -1126,6 +1126,8 @@ async function createBothAssemblies(){
  const select=document.getElementById('assemblyAspect');
  const status=document.getElementById('assemblyStatus');
  if(!trigger||!root||!select||trigger.disabled)return;
+ if(!document.getElementById('videoAccessToken')?.value.trim()){if(status)status.textContent='Enter the owner access token configured in Render before exporting.';return;}
+ if(!assemblyQueue.length){if(status)status.textContent='Add at least one completed scene clip before exporting.';return;}
  if(!window.confirm('Export both 16:9 landscape and 9:16 portrait MP4s using the current scene queue, trims, transitions, audio and subtitles?\n\nReference2Video will run two FFmpeg exports sequentially to avoid competing for server CPU and memory. This does not call a paid AI provider. The two files use storage space separately.'))return;
 
  const originalAspect=select.value||'16:9';
@@ -1143,7 +1145,11 @@ async function createBothAssemblies(){
    renderAssemblyVideoPreview();
    const target=document.getElementById(aspect==='16:9'?'assemblyOutputLandscape':'assemblyOutputPortrait');
    if(target)target.innerHTML='<small>Starting '+aspect+' export…</small>';
-   return await createAssembly({aspect,output:target,button:{disabled:false},confirm:false});
+   const completed=await createAssembly({aspect,output:target,button:{disabled:false},confirm:false});
+   if(!completed&&target&&!target.querySelector('.generation-error')){
+    target.innerHTML='<p class="generation-error">'+esc(status?.textContent||'This export did not complete. Review the assembly settings and retry.')+'</p>';
+   }
+   return completed;
   });
  }catch(error){
   if(status)status.textContent='Could not start the dual-format export: '+error.message;
