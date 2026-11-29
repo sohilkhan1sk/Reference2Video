@@ -65,7 +65,7 @@ def _sanitize(value, depth=0):
     raise ProjectPayloadError("Project data contains an unsupported value.")
 
 
-def normalize_project_payload(raw, expected_project_id):
+def normalize_project_payload(raw, expected_project_id, touch_updated_at=True):
     if not is_valid_project_id(expected_project_id):
         raise ProjectPayloadError("Invalid project ID.")
     if not isinstance(raw, dict):
@@ -142,7 +142,11 @@ def normalize_project_payload(raw, expected_project_id):
 
     created_at = project.get("created_at", int(time.time() * 1000))
     project["created_at"] = _number(created_at, "Project creation time")
-    project["updated_at"] = int(time.time() * 1000)
+    if touch_updated_at:
+        project["updated_at"] = int(time.time() * 1000)
+    else:
+        updated_at = project.get("updated_at", project["created_at"])
+        project["updated_at"] = _number(updated_at, "Project update time")
     return project
 
 
@@ -161,4 +165,4 @@ def parse_project_payload(serialized, expected_project_id):
         raw = json.loads(serialized)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ProjectPayloadError("Stored project JSON is invalid.") from exc
-    return normalize_project_payload(raw, expected_project_id)
+    return normalize_project_payload(raw, expected_project_id, touch_updated_at=False)
