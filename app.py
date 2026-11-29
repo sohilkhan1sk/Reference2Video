@@ -7,11 +7,17 @@ from google import genai
 from assembly import assemble_clips, normalize_scene_edits, scene_edit_summary, ensure_subtitles_filter
 from subtitle_tracks import normalize_subtitles, write_srt_file
 from media_probe import probe_media
+from project_library import (
+    MAX_PROJECT_BYTES, is_valid_project_id, normalize_project_payload,
+    serialize_project_payload, parse_project_payload, ProjectPayloadError,
+)
 from job_store import (
     init_job_store, create_video_job, update_video_job,
     get_video_job_record, list_video_job_records, mark_stale_video_jobs,
     create_assembly_job, update_assembly_job, get_assembly_job_record,
     mark_stale_assembly_jobs, job_store_backend,
+    list_project_records, get_project_record, save_project_record, delete_project_record,
+    ProjectRevisionConflict, ProjectLimitExceeded, ProjectNotFoundError,
 )
 from media_store import (
     media_storage_configured, media_storage_backend, upload_video_file,
@@ -843,6 +849,95 @@ def _parse_sound_effect_specs(raw_value):
             **processing,
         })
     return specs
+
+@app.get("/api/projects")
+def list_saved_projects():
+    if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
+        return jsonify(error="Owner access token is missing or invalid."), 403
+    return jsonify(
+        projects=list_project_records(50),
+        storage_backend=job_store_backend(),
+        max_projects=50,
+        max_project_bytes=MAX_PROJECT_BYTES,
+    ), 200
+
+
+@app.get("/api/projects/<project_id>")
+def get_saved_project(project_id):
+    if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
+        return jsonify(error="Owner access token is missing or invalid."), 403
+    if not is_valid_project_id(project_id):
+        return jsonify(error="Invalid project ID."), 400
+    record = get_project_record(project_id)
+    if not record:
+        return jsonify(error="Cloud project was not found."), 404
+    try:
+        project = parse_project_payload(record["payload_json"], project_id)
+    except ProjectPayloadError:
+        app.logger.exception("Stored project %s failed validation", project_id)
+        return jsonify(error="This saved project is damaged and cannot be opened. Import a JSON backup if available."), 500
+    return jsonify(
+        project=project,
+        revision=record["revision"],
+        created_at=record["created_at"],
+        updated_at=record["updated_at"],
+    ), 200
+
+
+@app.put("/api/projects/<project_id>")
+def save_cloud_project(project_id):
+    if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
+        return jsonify(error="Owner access token is missing or invalid."), 403
+    if not is_valid_project_id(project_id):
+        return jsonify(error="Invalid project ID."), 400
+    raw_body = request.get_data(cache=True)
+    if len(raw_body) > MAX_PROJECT_BYTES + 8192:
+        return jsonify(error="Project request exceeds the 2 MB limit."), 413
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Send a JSON project and expected revision."), 400
+    expected_revision = data.get("expected_revision")
+    if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 0:
+        return jsonify(error="Expected revision must be a non-negative integer (use 0 for a new project)."), 400
+    try:
+        project = normalize_project_payload(data.get("project"), project_id)
+        payload_json = serialize_project_payload(project, project_id)
+        record = save_project_record(
+            project_id, project["name"], payload_json, expected_revision
+        )
+    except ProjectPayloadError as exc:
+        return jsonify(error=str(exc)), 400
+    except ProjectRevisionConflict as exc:
+        return jsonify(error=str(exc), code="revision_conflict"), 409
+    except ProjectLimitExceeded as exc:
+        return jsonify(error=str(exc), code="project_limit"), 409
+    status_code = 201 if record["revision"] == 1 else 200
+    return jsonify(
+        project_id=project_id,
+        revision=record["revision"],
+        created_at=record["created_at"],
+        updated_at=record["updated_at"],
+    ), status_code
+
+
+@app.delete("/api/projects/<project_id>")
+def delete_cloud_project(project_id):
+    if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
+        return jsonify(error="Owner access token is missing or invalid."), 403
+    if not is_valid_project_id(project_id):
+        return jsonify(error="Invalid project ID."), 400
+    data = request.get_json(silent=True) or {}
+    expected_revision = data.get("expected_revision")
+    if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 1:
+        return jsonify(error="Expected revision must be a positive integer."), 400
+    try:
+        delete_project_record(project_id, expected_revision)
+    except ProjectNotFoundError as exc:
+        return jsonify(error=str(exc)), 404
+    except ProjectRevisionConflict as exc:
+        return jsonify(error=str(exc), code="revision_conflict"), 409
+    return jsonify(deleted=True, project_id=project_id), 200
+
 
 @app.post("/api/assemble")
 def create_assembly():
