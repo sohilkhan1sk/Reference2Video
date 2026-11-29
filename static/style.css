@@ -252,3 +252,6 @@
  .project-cloud-actions{flex-direction:column;}
  .project-cloud-actions button{width:100%;}
 }
+
+.project-autosave-status{display:block;margin-top:5px;color:#88a6a8;font-size:10px;line-height:1.5;}
+.project-autosave-status.is-error{color:#ffb4a7;}
