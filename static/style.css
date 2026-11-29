@@ -235,3 +235,20 @@
  .project-manager-actions button,.project-import-label{flex:1;}
  .project-manager-open button{width:100%;}
 }
+
+
+.project-cloud{margin-top:14px;padding:13px;border:1px solid rgba(92,153,143,.42);border-radius:10px;background:rgba(10,27,32,.55);}
+.project-cloud-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+.project-cloud-heading b{font-size:10px;letter-spacing:.12em;color:#c3e9df;}
+.project-cloud-heading span{font-size:9px;letter-spacing:.08em;color:#86b8ae;}
+.project-cloud>p{margin:7px 0 11px;color:#9eb6b8;font-size:11px;line-height:1.5;}
+.project-cloud-actions{display:flex;gap:8px;flex-wrap:wrap;}
+.project-cloud-actions button{min-height:38px;}
+.project-cloud .project-manager-open{margin-top:10px;}
+.project-cloud-status{display:block;margin-top:10px;color:#9eb6b8;font-size:10px;line-height:1.55;}
+.project-cloud-status.is-error{color:#ffb4a7;}
+.project-cloud button:disabled{opacity:.42;cursor:not-allowed;}
+@media(max-width:720px){
+ .project-cloud-actions{flex-direction:column;}
+ .project-cloud-actions button{width:100%;}
+}
