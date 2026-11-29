@@ -1,6 +1,8 @@
-const test = require("node:test");
-const assert = require("node:assert/strict");
-const { createClient } = require("../static/project_cloud.js");
+import test from "node:test";
+import assert from "node:assert/strict";
+import "../static/project_cloud.js";
+
+const { createClient } = globalThis.Reference2VideoProjectCloud;
 
 function response(status, body) {
   return { ok: status >= 200 && status < 300, status, json: async () => body };
