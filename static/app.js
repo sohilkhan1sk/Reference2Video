@@ -1516,8 +1516,11 @@ document.getElementById('openProjectBtn')?.addEventListener('click',()=>{
   if(!id)throw new Error('Choose a saved project first.');
   if(!flushProjectAutosaveBeforeSwitch())return;
   const project=projectManagerApi().loadProject(window.localStorage,id);
-  if(projectAutosaveController)projectAutosaveController.withSuspended(()=>restoreProjectState(project));
-  else restoreProjectState(project);
+  const notes=projectAutosaveController
+   ?projectAutosaveController.withSuspended(()=>restoreProjectState(project))
+   :restoreProjectState(project);
+  projectAutosaveController?.markClean();
+  projectManagerStatus('Opened "'+project.name+'". '+(notes.join(' ')||'All saved editing metadata is ready.'));
  }catch(error){projectManagerStatus(error.message,true);}
 });
 document.getElementById('deleteProjectBtn')?.addEventListener('click',()=>{
