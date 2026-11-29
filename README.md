@@ -205,3 +205,10 @@ The Project Manager stores up to 20 projects in the current browser's local stor
 - Auto-save is browser-local only. It is not cloud sync and does not upload source media or call an AI provider.
 
 Saving, importing, auto-saving or exporting a project makes no Gemini, Wan, TTS, transcription or other paid provider request.
+
+
+## Export both aspect ratios
+
+The assembly panel includes **Export both formats** in addition to the single-format export. It runs two independent FFmpeg assembly jobs sequentially—16:9 landscape (1280×720) followed by 9:16 portrait (720×1280)—using the same scene queue, trim/crossfade edits, uploaded audio tracks and subtitle cues. Sequential execution avoids running two CPU/memory-heavy FFmpeg processes at the same time on a small web instance. Each output has its own progress/result card and download link; if one fails, the other is still attempted.
+
+The batch action locks assembly editing controls while the two jobs run so both outputs use the same settings. It restores the user's selected preview aspect ratio afterward. This is server-side FFmpeg processing only: it does not call Gemini, Wan, TTS or another paid AI provider. The two finished MP4s consume separate storage space. The user must still download temporary local-storage exports before a Render restart/redeploy, or configure the private S3-compatible bucket for durable output storage.
