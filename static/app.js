@@ -73,11 +73,12 @@ return {
 });
 }
 function renderAssemblyQueue(){
-const box=document.getElementById('assemblyQueue'),button=document.getElementById('assembleBtn');
+const box=document.getElementById('assemblyQueue'),button=document.getElementById('assembleBtn'),bothButton=document.getElementById('assembleBothBtn');
 if(!box)return;
 if(!assemblyQueue.length){
 box.innerHTML='<p class="assembly-empty">No clips selected yet. Load history and add completed clips above.</p>';
 if(button)button.disabled=true;
+if(bothButton)bothButton.disabled=true;
 renderAssemblyVideoPreview();
 renderAudioTimeline();
 return;
@@ -108,6 +109,7 @@ box.querySelectorAll('[data-scene-edit]').forEach(input=>{
  else input.addEventListener('input',update);
 });
 if(button)button.disabled=!assemblyQueue.every(id=>recentJobsById[id]?.artifact_available);
+if(bothButton)bothButton.disabled=!assemblyQueue.every(id=>recentJobsById[id]?.artifact_available);
 renderAssemblyVideoPreview();
 renderAudioTimeline();
 }
