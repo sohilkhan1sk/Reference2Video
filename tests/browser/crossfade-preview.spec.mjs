@@ -417,7 +417,7 @@ test("exports both aspect ratios sequentially and keeps separate result cards", 
   page.on("dialog", dialog => dialog.accept());
   await page.route("**/api/assemble", async route => {
     const body = route.request().postData() || "";
-    const match = body.match(/name="aspect_ratio"\\r\\n\\r\\n(16:9|9:16)/);
+    const match = body.match(/name="aspect_ratio"\r\n\r\n(16:9|9:16)/);
     const aspect = match?.[1] || "";
     submitted.push(aspect);
     const assemblyId = aspect === "16:9" ? "batch-landscape" : "batch-portrait";
