@@ -156,6 +156,21 @@ def init_job_store():
             ON assembly_jobs (created_at)
         """)
 
+        _execute(conn, """
+            CREATE TABLE IF NOT EXISTS saved_projects (
+                project_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                created_at DOUBLE PRECISION NOT NULL,
+                updated_at DOUBLE PRECISION NOT NULL,
+                revision INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+        """)
+        _execute(conn, """
+            CREATE INDEX IF NOT EXISTS idx_saved_projects_updated_at
+            ON saved_projects (updated_at)
+        """)
+
 
 def create_video_job(job_id, **fields):
     now = time.time()
@@ -313,3 +328,100 @@ def mark_stale_assembly_jobs(stale_after_seconds=1800):
             (message, time.time(), cutoff),
         )
         return cursor.rowcount
+
+
+class ProjectRevisionConflict(RuntimeError):
+    """Raised when a project save is based on an obsolete revision."""
+
+
+class ProjectLimitExceeded(RuntimeError):
+    """Raised when the owner project library has reached its limit."""
+
+
+class ProjectNotFoundError(RuntimeError):
+    """Raised when a project is missing or was deleted."""
+
+
+def list_project_records(limit=50):
+    limit = max(1, min(int(limit), 100))
+    with _connection() as conn:
+        rows = _execute(
+            conn,
+            "SELECT project_id, name, created_at, updated_at, revision "
+            "FROM saved_projects ORDER BY updated_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [_as_dict(row) for row in rows]
+
+
+def get_project_record(project_id):
+    with _connection() as conn:
+        row = _execute(
+            conn, "SELECT * FROM saved_projects WHERE project_id = ?", (project_id,)
+        ).fetchone()
+    return _as_dict(row)
+
+
+def save_project_record(project_id, name, payload_json, expected_revision):
+    if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 0:
+        raise ValueError("Expected project revision must be a non-negative integer.")
+    now = time.time()
+    with _connection() as conn:
+        row = _execute(
+            conn, "SELECT revision, created_at FROM saved_projects WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        if row is None:
+            if expected_revision != 0:
+                raise ProjectRevisionConflict("This project no longer exists. Refresh the cloud library before saving.")
+            count = _execute(conn, "SELECT COUNT(*) AS total FROM saved_projects").fetchone()["total"]
+            if int(count) >= 50:
+                raise ProjectLimitExceeded("The private project library is full (50 projects). Delete an old project before saving another.")
+            cursor = _execute(
+                conn,
+                """INSERT INTO saved_projects
+                   (project_id, name, created_at, updated_at, revision, payload_json)
+                   VALUES (?, ?, ?, ?, 1, ?)
+                   ON CONFLICT (project_id) DO NOTHING""",
+                (project_id, name, now, now, payload_json),
+            )
+            if cursor.rowcount != 1:
+                raise ProjectRevisionConflict("This project was created by another session. Refresh and open it before saving.")
+        else:
+            current_revision = int(row["revision"])
+            if expected_revision != current_revision:
+                raise ProjectRevisionConflict(
+                    "Cloud project changed since it was opened. Refresh and open the latest version before saving."
+                )
+            cursor = _execute(
+                conn,
+                """UPDATE saved_projects
+                   SET name = ?, updated_at = ?, revision = ?, payload_json = ?
+                   WHERE project_id = ? AND revision = ?""",
+                (name, now, current_revision + 1, payload_json, project_id, current_revision),
+            )
+            if cursor.rowcount != 1:
+                raise ProjectRevisionConflict("Another session saved this project first. Refresh and open the latest version.")
+    return get_project_record(project_id)
+
+
+def delete_project_record(project_id, expected_revision):
+    if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 1:
+        raise ValueError("Expected project revision must be a positive integer.")
+    with _connection() as conn:
+        row = _execute(
+            conn, "SELECT revision FROM saved_projects WHERE project_id = ?", (project_id,)
+        ).fetchone()
+        if row is None:
+            raise ProjectNotFoundError("Cloud project was not found.")
+        current_revision = int(row["revision"])
+        if expected_revision != current_revision:
+            raise ProjectRevisionConflict("Cloud project changed before deletion. Refresh the library and try again.")
+        cursor = _execute(
+            conn,
+            "DELETE FROM saved_projects WHERE project_id = ? AND revision = ?",
+            (project_id, current_revision),
+        )
+        if cursor.rowcount != 1:
+            raise ProjectRevisionConflict("Cloud project changed before deletion. Refresh the library and try again.")
+    return True
