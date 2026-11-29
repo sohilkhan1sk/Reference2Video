@@ -45,7 +45,9 @@ class ProjectPayloadTests(unittest.TestCase):
         serialized = serialize_project_payload(project, "r2v-test-1")
         self.assertNotIn("must-not-be-stored", serialized)
         self.assertNotIn("also-secret", serialized)
+        stored_updated_at = __import__("json").loads(serialized)["updated_at"]
         restored = parse_project_payload(serialized, "r2v-test-1")
+        self.assertEqual(restored["updated_at"], stored_updated_at)
         self.assertEqual(restored["project_id"], "r2v-test-1")
         self.assertEqual(restored["state"]["storyboard"]["ideas"][0]["title"], "Concept")
 
