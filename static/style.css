@@ -255,3 +255,23 @@
 
 .project-autosave-status{display:block;margin-top:5px;color:#88a6a8;font-size:10px;line-height:1.5;}
 .project-autosave-status.is-error{color:#ffb4a7;}
+
+
+/* Sequential dual-format export results */
+.assembly-actions{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin-top:10px;}
+.assembly-actions button{min-height:42px;}
+.assembly-actions button:disabled{opacity:.42;cursor:not-allowed;}
+.batch-assembly-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:12px;}
+.batch-assembly-card{min-width:0;padding:12px;border:1px solid rgba(104,155,148,.28);border-radius:12px;background:rgba(8,20,26,.58);}
+.batch-assembly-card h3{margin:0 0 10px;font-size:13px;color:#d4ece7;}
+.batch-assembly-result{min-width:0;}
+.batch-assembly-result video{display:block;width:100%;max-height:380px;object-fit:contain;background:#05090d;border-radius:8px;}
+.batch-assembly-result .video-actions{display:flex;flex-direction:column;gap:6px;align-items:flex-start;margin-top:9px;}
+.batch-assembly-result .video-actions span{font-size:10px;line-height:1.5;color:#9eb6b8;}
+.batch-assembly-result .generation-error{overflow-wrap:anywhere;}
+@media(max-width:760px){
+ .assembly-actions{flex-direction:column;align-items:stretch;}
+ .assembly-actions button{width:100%;}
+ .batch-assembly-grid{grid-template-columns:1fr;}
+ .batch-assembly-result video{max-height:300px;}
+}
