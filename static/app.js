@@ -1181,6 +1181,12 @@ function projectManagerStatus(message,isError){
  el.textContent=message;
  el.classList.toggle('is-error',Boolean(isError));
 }
+function projectAutosaveStatus(message,isError){
+ const el=document.getElementById('projectAutosaveStatus');
+ if(!el)return;
+ el.textContent=message;
+ el.classList.toggle('is-error',Boolean(isError));
+}
 function projectManagerApi(){
  const api=window.Reference2VideoProjectManager;
  if(!api)throw new Error('Project manager module did not load. Refresh the page and try again.');
@@ -1461,10 +1467,10 @@ if(window.Reference2VideoProjectAutosave?.createProjectAutosave){
   isEnabled:()=>Boolean(activeProjectId&&currentData),
   save:()=>saveProjectSnapshot(),
   onState:state=>{
-   if(state.status==='pending')projectManagerStatus('Unsaved changes · auto-saving locally…');
-   else if(state.status==='saving')projectManagerStatus('Saving project changes to this browser…');
-   else if(state.status==='saved')projectManagerStatus('Auto-saved locally at '+new Date().toLocaleTimeString()+'. Export a project JSON backup to move it to another device.');
-   else if(state.status==='error')projectManagerStatus('Auto-save failed: '+(state.error?.message||'browser storage is unavailable')+'. Click Save project or export a JSON backup.',true);
+   if(state.status==='pending')projectAutosaveStatus('Unsaved changes · auto-saving locally…');
+   else if(state.status==='saving')projectAutosaveStatus('Saving project changes to this browser…');
+   else if(state.status==='saved')projectAutosaveStatus('Auto-saved locally at '+new Date().toLocaleTimeString()+'. Export a project JSON backup to move it to another device.');
+   else if(state.status==='error')projectAutosaveStatus('Auto-save failed: '+(state.error?.message||'browser storage is unavailable')+'. Click Save project or export a JSON backup.',true);
   }
  });
 }else{
@@ -1516,8 +1522,11 @@ document.getElementById('openProjectBtn')?.addEventListener('click',()=>{
   if(!id)throw new Error('Choose a saved project first.');
   if(!flushProjectAutosaveBeforeSwitch())return;
   const project=projectManagerApi().loadProject(window.localStorage,id);
-  if(projectAutosaveController)projectAutosaveController.withSuspended(()=>restoreProjectState(project));
-  else restoreProjectState(project);
+  const notes=projectAutosaveController
+   ?projectAutosaveController.withSuspended(()=>restoreProjectState(project))
+   :restoreProjectState(project);
+  projectAutosaveController?.markClean();
+  projectManagerStatus('Opened "'+project.name+'". '+(notes.join(' ')||'All saved editing metadata is ready.'));
  }catch(error){projectManagerStatus(error.message,true);}
 });
 document.getElementById('deleteProjectBtn')?.addEventListener('click',()=>{
@@ -1549,3 +1558,167 @@ document.getElementById('importProjectFile')?.addEventListener('change',async ev
 });
 refreshSavedProjectOptions();
 updateProjectControls();
+
+
+// Owner-private server project library. The owner token is read from the existing
+// password field for each request and is never written to browser storage.
+const cloudProjectRevisionById = new Map();
+function cloudProjectClient(){
+ const api=window.Reference2VideoProjectCloud;
+ if(!api?.createClient)throw new Error('Cloud project helper did not load. Refresh the page and try again.');
+ return api.createClient({getToken:()=>document.getElementById('videoAccessToken')?.value.trim()||''});
+}
+function cloudProjectStatus(message,isError){
+ const el=document.getElementById('cloudProjectStatus');
+ if(!el)return;
+ el.textContent=message;
+ el.classList.toggle('is-error',Boolean(isError));
+}
+function updateCloudProjectControls(){
+ const token=Boolean(document.getElementById('videoAccessToken')?.value.trim());
+ const selected=Boolean(document.getElementById('cloudProjects')?.value);
+ const save=document.getElementById('saveCloudProjectBtn');
+ const refresh=document.getElementById('refreshCloudProjectsBtn');
+ const open=document.getElementById('openCloudProjectBtn');
+ const remove=document.getElementById('deleteCloudProjectBtn');
+ if(save)save.disabled=!currentData||!token;
+ if(refresh)refresh.disabled=!token;
+ if(open)open.disabled=!token||!selected;
+ if(remove)remove.disabled=!token||!selected;
+}
+async function refreshCloudProjectOptions(options){
+ const settings=options||{};
+ const select=document.getElementById('cloudProjects');
+ if(!select)return;
+ try{
+  const data=await cloudProjectClient().listProjects();
+  const projects=Array.isArray(data.projects)?data.projects:[];
+  const previous=select.value;
+  select.innerHTML='';
+  const placeholder=document.createElement('option');
+  placeholder.value='';
+  placeholder.textContent=projects.length?'Choose a private cloud project':'No cloud projects saved yet';
+  select.appendChild(placeholder);
+  projects.forEach(project=>{
+   const option=document.createElement('option');
+   option.value=project.project_id;
+   option.textContent=project.name+' · '+new Date(Number(project.updated_at)*1000).toLocaleString()+' · r'+project.revision;
+   select.appendChild(option);
+  });
+  if(previous&&projects.some(project=>project.project_id===previous))select.value=previous;
+  const backend=data.storage_backend==='postgres'
+   ?'PostgreSQL-backed and persistent across web-service restarts.'
+   :'SQLite-backed on this server; Render filesystem storage may be lost on replacement or redeploy. Configure DATABASE_URL with Render PostgreSQL for durable cloud projects.';
+  cloudProjectStatus('Loaded '+projects.length+' private project(s). '+backend+' Cloud save is manual; local auto-save does not upload.');
+  updateCloudProjectControls();
+  return projects;
+ }catch(error){
+  cloudProjectStatus(error.message||'Could not load the private project library.',true);
+  updateCloudProjectControls();
+  if(!settings.quiet)throw error;
+  return [];
+ }
+}
+async function saveCloudProjectNow(){
+ if(!currentData)throw new Error('Analyze or open a storyboard before saving to the cloud.');
+ if(!flushProjectAutosaveBeforeSwitch())throw new Error('Save the current browser-local changes before continuing.');
+ const project=makeCurrentProject();
+ let expectedRevision=cloudProjectRevisionById.get(project.project_id);
+ if(expectedRevision===undefined){
+  const listing=await cloudProjectClient().listProjects();
+  const existing=(listing.projects||[]).find(item=>item.project_id===project.project_id);
+  if(existing)throw new Error('A cloud project with this ID already exists. Open the cloud copy first; no overwrite was sent.');
+  expectedRevision=0;
+ }
+ const saved=await cloudProjectClient().saveProject(project,expectedRevision);
+ cloudProjectRevisionById.set(project.project_id,saved.revision);
+ activeProjectId=project.project_id;
+ activeProjectCreatedAt=project.created_at;
+ let localCopySaved=true;
+ try{
+  saveProjectSnapshot();
+  projectAutosaveController?.markClean();
+ }catch(error){
+  localCopySaved=false;
+ }
+ await refreshCloudProjectOptions({quiet:true});
+ cloudProjectStatus('Saved "'+project.name+'" to the private server library (revision '+saved.revision+'). '+(localCopySaved?'A browser-local backup was also updated.':'Cloud save succeeded, but browser-local storage failed; use Export project JSON for a backup.'));
+}
+async function openCloudProjectNow(){
+ const id=document.getElementById('cloudProjects')?.value;
+ if(!id)throw new Error('Choose a cloud project first.');
+ if(!flushProjectAutosaveBeforeSwitch())throw new Error('Save the current browser-local changes before opening another project.');
+ const remote=await cloudProjectClient().getProject(id);
+ const notes=projectAutosaveController
+  ?projectAutosaveController.withSuspended(()=>restoreProjectState(remote.project))
+  :restoreProjectState(remote.project);
+ cloudProjectRevisionById.set(id,remote.revision);
+ let localCopySaved=true;
+ try{
+  saveProjectSnapshot();
+  projectAutosaveController?.markClean();
+ }catch(_){
+  localCopySaved=false;
+ }
+ const extra=Array.isArray(notes)?notes.join(' '):'';
+ cloudProjectStatus('Opened "'+remote.project.name+'" from the private cloud library at revision '+remote.revision+'. '+(localCopySaved?'A local working copy was saved. ':'Local browser backup failed. ')+extra+' Reference/audio files still need to be reselected; generated clips reconnect by job ID when history is loaded.');
+ updateCloudProjectControls();
+}
+async function deleteCloudProjectNow(){
+ const id=document.getElementById('cloudProjects')?.value;
+ if(!id)throw new Error('Choose a cloud project first.');
+ if(!window.confirm('Delete this project from the private server library? This does not delete generated clips, exports, or your browser-local copy.'))return;
+ const remote=await cloudProjectClient().getProject(id);
+ await cloudProjectClient().deleteProject(id,remote.revision);
+ cloudProjectRevisionById.delete(id);
+ await refreshCloudProjectOptions({quiet:true});
+ cloudProjectStatus('Deleted the cloud project. Generated clips, exports and browser-local copies were not deleted.');
+}
+const originalRestoreProjectStateForCloud=restoreProjectState;
+restoreProjectState=function(project){
+ if(project?.project_id)cloudProjectRevisionById.delete(project.project_id);
+ return originalRestoreProjectStateForCloud(project);
+};
+document.getElementById('saveCloudProjectBtn')?.addEventListener('click',async()=>{
+ const button=document.getElementById('saveCloudProjectBtn');
+ if(button)button.disabled=true;
+ try{await saveCloudProjectNow();}
+ catch(error){
+  const message=error.status===409
+   ?error.message+' Refresh the cloud list and open the latest version before editing.'
+   :error.message;
+  cloudProjectStatus(message,true);
+ }
+ finally{updateCloudProjectControls();}
+});
+document.getElementById('refreshCloudProjectsBtn')?.addEventListener('click',async()=>{
+ const button=document.getElementById('refreshCloudProjectsBtn');
+ if(button)button.disabled=true;
+ try{await refreshCloudProjectOptions();}
+ catch(_){}
+ finally{updateCloudProjectControls();}
+});
+document.getElementById('openCloudProjectBtn')?.addEventListener('click',async()=>{
+ const button=document.getElementById('openCloudProjectBtn');
+ if(button)button.disabled=true;
+ try{await openCloudProjectNow();}
+ catch(error){cloudProjectStatus(error.message,true);}
+ finally{updateCloudProjectControls();}
+});
+document.getElementById('deleteCloudProjectBtn')?.addEventListener('click',async()=>{
+ const button=document.getElementById('deleteCloudProjectBtn');
+ if(button)button.disabled=true;
+ try{await deleteCloudProjectNow();}
+ catch(error){cloudProjectStatus(error.message,true);}
+ finally{updateCloudProjectControls();}
+});
+document.getElementById('cloudProjects')?.addEventListener('change',updateCloudProjectControls);
+document.getElementById('videoAccessToken')?.addEventListener('input',updateCloudProjectControls);
+if(typeof MutationObserver!=='undefined'){
+ const cloudEditorObserver=new MutationObserver(()=>updateCloudProjectControls());
+ ['ideas','scenes'].forEach(id=>{
+  const element=document.getElementById(id);
+  if(element)cloudEditorObserver.observe(element,{childList:true,subtree:true});
+ });
+}
+updateCloudProjectControls();

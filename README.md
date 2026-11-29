@@ -11,6 +11,20 @@ Reference2Video is a browser-based Flask app for reference-video analysis, three
 5. Optionally generate individual scene clips with Wan v3.0. Every clip requires a per-scene checkbox and browser confirmation. The server also has an owner-controlled safety switch; paid generation is disabled unless explicitly enabled in Render.
 6. Load completed clips from history, arrange them in storyboard order, set per-scene trim in/out points and hard-cut/crossfade transitions, optionally upload narration and background music, and export a 9:16 or 16:9 MP4 with FFmpeg.
 
+## Private cloud project library
+
+The Project Manager now has an owner-private server library in addition to browser-local autosave and portable JSON backup.
+
+- Use the same owner access token already required by clip history. Cloud endpoints require it in the `X-Owner-Token` header; the token is read from the password field for each request and is never saved in a project, local storage, or the cloud database.
+- Cloud operations are explicit: Save/update, Refresh, Open and Delete. Browser autosave remains local-only and never silently uploads project changes.
+- Projects are stored in the `saved_projects` table in the same database selected by `DATABASE_URL`. PostgreSQL is recommended for durable Render storage. If the app uses SQLite, cloud projects are stored on the server's local filesystem and may be lost when a Render instance is replaced or redeployed.
+- The library accepts up to 50 projects, with a 2 MB JSON limit per project. Server-side validation removes secret-named fields, validates the schema and timeline bounds, and rejects malformed IDs.
+- Each project has an integer revision. Updates and deletes use optimistic concurrency checks; if another browser saves a newer revision, the stale save is rejected with HTTP 409 rather than silently overwriting the newer project.
+- The library stores storyboard and editing metadata only. Reference video/audio bytes are not uploaded; reselect those files after reopening. Generated clip IDs reconnect through existing job history and private media storage. Deleting a cloud project does not delete generated clips or MP4 exports.
+- This is a single-owner workspace protected by one shared owner token, not a multi-user account system. Anyone who knows that token can access the entire project library. Keep it private and use a long random value.
+
+No new API key or paid provider request is required for project storage. Set `DATABASE_URL` to a Render PostgreSQL connection string if cloud projects must survive service restarts and redeploys.
+
 ## Video provider, model and cost
 
 - Provider: Vercel AI Gateway, routed to Alibaba Cloud.
