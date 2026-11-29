@@ -73,11 +73,12 @@ return {
 });
 }
 function renderAssemblyQueue(){
-const box=document.getElementById('assemblyQueue'),button=document.getElementById('assembleBtn');
+const box=document.getElementById('assemblyQueue'),button=document.getElementById('assembleBtn'),bothButton=document.getElementById('assembleBothBtn');
 if(!box)return;
 if(!assemblyQueue.length){
 box.innerHTML='<p class="assembly-empty">No clips selected yet. Load history and add completed clips above.</p>';
 if(button)button.disabled=true;
+if(bothButton)bothButton.disabled=true;
 renderAssemblyVideoPreview();
 renderAudioTimeline();
 return;
@@ -108,6 +109,7 @@ box.querySelectorAll('[data-scene-edit]').forEach(input=>{
  else input.addEventListener('input',update);
 });
 if(button)button.disabled=!assemblyQueue.every(id=>recentJobsById[id]?.artifact_available);
+if(bothButton)bothButton.disabled=!assemblyQueue.every(id=>recentJobsById[id]?.artifact_available);
 renderAssemblyVideoPreview();
 renderAudioTimeline();
 }
@@ -1011,57 +1013,59 @@ function readAudioProcessing(read,label){
  }
  return {options:values};
 }
-async function createAssembly(){
- const button=document.getElementById('assembleBtn'),output=document.getElementById('assemblyOutput');
+async function createAssembly(options){
+ const settings=options&&typeof options==='object'?options:{};
+ const button=settings.button||document.getElementById('assembleBtn');
+ const output=settings.output||document.getElementById('assemblyOutput');
  const token=document.getElementById('videoAccessToken')?.value.trim()||'';
  const status=document.getElementById('assemblyStatus');
- if(!token){if(status)status.textContent='Enter the owner access token configured privately in Render first.';return;}
- if(!assemblyQueue.length){if(status)status.textContent='Add at least one completed clip to the assembly queue.';return;}
- const aspect=document.getElementById('assemblyAspect')?.value||'16:9';
+ if(!token){if(status)status.textContent='Enter the owner access token configured privately in Render first.';return false;}
+ if(!assemblyQueue.length){if(status)status.textContent='Add at least one completed clip to the assembly queue.';return false;}
+ const aspect=settings.aspect||document.getElementById('assemblyAspect')?.value||'16:9';
  const voiceover=document.getElementById('voiceoverFile')?.files?.[0]||null;
  const music=document.getElementById('musicFile')?.files?.[0]||null;
  const missingSavedAssets=missingRestoredAudioAssets();
- if(missingSavedAssets.length){if(status)status.textContent='Re-select these saved audio files before assembly: '+missingSavedAssets.join(', ')+'. Project files store names and settings, not private media bytes.';return;}
+ if(missingSavedAssets.length){if(status)status.textContent='Re-select these saved audio files before assembly: '+missingSavedAssets.join(', ')+'. Project files store names and settings, not private media bytes.';return false;}
  const soundEffects=[];
  for(const row of document.querySelectorAll('.sfx-cue')){
   const file=row.querySelector('[data-sfx-file]')?.files?.[0]||null;
   if(!file)continue;
-  if(file.size>10*1024*1024){if(status)status.textContent='Each SFX cue must be 10 MB or smaller.';return;}
+  if(file.size>10*1024*1024){if(status)status.textContent='Each SFX cue must be 10 MB or smaller.';return false;}
   const start=Number(row.querySelector('[data-sfx-start]')?.value||0);
   const gain=Number(row.querySelector('[data-sfx-gain]')?.value||100)/100;
-  if(!Number.isFinite(start)||start<0||start>900){if(status)status.textContent='SFX start times must be between 0 and 900 seconds.';return;}
-  if(!Number.isFinite(gain)||gain<0||gain>2){if(status)status.textContent='SFX levels must be between 0% and 200%.';return;}
+  if(!Number.isFinite(start)||start<0||start>900){if(status)status.textContent='SFX start times must be between 0 and 900 seconds.';return false;}
+  if(!Number.isFinite(gain)||gain<0||gain>2){if(status)status.textContent='SFX levels must be between 0% and 200%.';return false;}
   const processing=readAudioProcessing(name=>row.querySelector('[data-sfx-'+name.replaceAll('_','-')+']')?.value,'Sound-effect cue');
-  if(processing.error){if(status)status.textContent=processing.error;return;}
+  if(processing.error){if(status)status.textContent=processing.error;return false;}
   soundEffects.push({field_name:'sfx_'+row.dataset.sfxId,start_seconds:start,gain,...processing.options});
  }
- if(soundEffects.length>6){if(status)status.textContent='Use no more than six timed SFX cues.';return;}
+ if(soundEffects.length>6){if(status)status.textContent='Use no more than six timed SFX cues.';return false;}
  for(const file of [voiceover,music]){
-  if(file&&file.size>20*1024*1024){if(status)status.textContent='Voiceover and music files must be 20 MB or smaller.';return;}
+  if(file&&file.size>20*1024*1024){if(status)status.textContent='Voiceover and music files must be 20 MB or smaller.';return false;}
  }
  const sfxFiles=Array.from(document.querySelectorAll('.sfx-cue [data-sfx-file]')).map(input=>input.files?.[0]||null);
  const totalBytes=[voiceover,music,...sfxFiles].filter(Boolean).reduce((sum,file)=>sum+file.size,0);
- if(totalBytes>48*1024*1024){if(status)status.textContent='Keep all audio uploads together under 48 MB (the server request limit is 50 MB).';return;}
+ if(totalBytes>48*1024*1024){if(status)status.textContent='Keep all audio uploads together under 48 MB (the server request limit is 50 MB).';return false;}
  const voiceoverGain=Number(document.getElementById('voiceoverGain')?.value||100)/100;
  const musicGain=Number(document.getElementById('musicGain')?.value||18)/100;
  const fieldSuffix={trim_start:'TrimStart',trim_end:'TrimEnd',fade_in:'FadeIn',fade_out_start:'FadeOutStart',fade_out:'FadeOut'};
  const voiceoverProcessing=readAudioProcessing(name=>document.getElementById('voiceover'+fieldSuffix[name])?.value,'Voiceover');
  const musicProcessing=readAudioProcessing(name=>document.getElementById('music'+fieldSuffix[name])?.value,'Music');
- if(voiceoverProcessing.error){if(status)status.textContent=voiceoverProcessing.error;return;}
- if(musicProcessing.error){if(status)status.textContent=musicProcessing.error;return;}
+ if(voiceoverProcessing.error){if(status)status.textContent=voiceoverProcessing.error;return false;}
+ if(musicProcessing.error){if(status)status.textContent=musicProcessing.error;return false;}
  const tracks=[voiceover?'voiceover':null,music?'background music':null,soundEffects.length?(soundEffects.length+' timed SFX cue(s)'):null].filter(Boolean);
  const sceneEdits=collectSceneEdits();
  const scenePlan=window.Reference2VideoVideoPreview.buildVideoSequencePlan(
   assemblyQueue.map(id=>recentJobsById[id]),assemblyEditsById
  );
- if(scenePlan.errors.length){if(status)status.textContent=scenePlan.errors.join(' ');return;}
+ if(scenePlan.errors.length){if(status)status.textContent=scenePlan.errors.join(' ');return false;}
  const subtitleResult=collectSubtitlePayload(scenePlan.durationSeconds);
- if(subtitleResult.error){if(status)status.textContent=subtitleResult.error;return;}
+ if(subtitleResult.error){if(status)status.textContent=subtitleResult.error;return false;}
  const subtitles=subtitleResult.payload;
  if(subtitles)tracks.push(subtitles.captions.length+' subtitle cue(s)');
  const trackSummary=tracks.length?tracks.join(' + '):'silent audio';
  const crossfadeSummary=scenePlan.transitionCount?(' with '+scenePlan.transitionCount+' crossfade(s)'):' with hard cuts';
- if(!window.confirm('Assemble '+assemblyQueue.length+' clips as a '+aspect+' MP4'+crossfadeSummary+'?\n\nTrimmed timeline: '+scenePlan.durationSeconds.toFixed(2)+' seconds.\nTracks: '+trackSummary+'.\n\nFFmpeg uses the server and does not call a paid AI provider.'))return;
+ if(settings.confirm!==false&&!window.confirm('Assemble '+assemblyQueue.length+' clips as a '+aspect+' MP4'+crossfadeSummary+'?\n\nTrimmed timeline: '+scenePlan.durationSeconds.toFixed(2)+' seconds.\nTracks: '+trackSummary+'.\n\nFFmpeg uses the server and does not call a paid AI provider.'))return false;
  button.disabled=true;
  output.innerHTML='<div class="generation-status"><span class="spinner"></span><span>Starting FFmpeg assembly…</span></div>';
  if(status)status.textContent='Preparing '+trackSummary+'. No paid video-generation request is sent.';
@@ -1087,10 +1091,11 @@ async function createAssembly(){
   const response=await fetch('/api/assemble',{method:'POST',headers:{'X-Owner-Token':token},body:form});
   const data=await readJsonResponse(response,'MP4 assembly');
   if(!response.ok)throw Error(data.error||'Could not start assembly (HTTP '+response.status+').');
-  await pollAssembly(data.assembly_id,token,button,output);
+  return await pollAssembly(data.assembly_id,token,button,output);
  }catch(err){
   output.innerHTML='<p class="generation-error">'+esc(err.message)+'</p>';
   button.disabled=false;
+  return false;
  }
 }
 async function pollAssembly(assemblyId,token,button,output){
@@ -1103,17 +1108,74 @@ if(data.status==='COMPLETED'){
 output.innerHTML='<video controls playsinline preload="metadata" src="'+esc(data.video_url)+'"></video><div class="video-actions"><a href="'+esc(data.download_url)+'">Download finished MP4 ↓</a><span>'+esc(data.aspect_ratio)+' · '+esc(data.source_count)+' clips · '+(data.final_duration_seconds?Number(data.final_duration_seconds).toFixed(2)+' sec · ':'')+(data.crossfade_count?data.crossfade_count+' crossfade(s) · ':'')+([data.has_voiceover?'voiceover':null,data.has_music?'background music':null,data.sound_effect_count?(data.sound_effect_count+' timed SFX cue(s)'):null,data.subtitle_count?(data.subtitle_count+' subtitle cue(s)'):null].filter(Boolean).join(' + ')||'silent')+'</span></div>'+(data.error?'<p class="generation-error">Storage warning: '+esc(data.error)+'</p>':(data.storage_backend==='s3'?'<p class="assembly-note">Saved in durable private object storage.</p>':'<p class="assembly-note">Saved on temporary server storage. Download it before a Render restart or redeploy.</p>'));
 const status=document.getElementById('assemblyStatus');
 if(status)status.textContent='Finished MP4 is ready. The preview/download links are temporary and expire after 15 minutes; reload history and assemble again for fresh links if needed.';
-button.disabled=false;
-return;
+if(button)button.disabled=false;
+return true;
 }
 output.innerHTML='<div class="generation-status"><span class="spinner"></span><span>'+esc(data.message||'FFmpeg is processing the clips…')+'</span></div><small>Server-side assembly · no video-generation API charge</small>';
-setTimeout(()=>pollAssembly(assemblyId,token,button,output),3000);
+await new Promise(resolve=>setTimeout(resolve,3000));
+return await pollAssembly(assemblyId,token,button,output);
 }catch(err){
 output.innerHTML='<p class="generation-error">'+esc(err.message)+'</p>';
-button.disabled=false;
+if(button)button.disabled=false;
+return false;
 }
 }
+async function createBothAssemblies(){
+ const trigger=document.getElementById('assembleBothBtn');
+ const root=document.getElementById('assemblyOutput');
+ const select=document.getElementById('assemblyAspect');
+ const status=document.getElementById('assemblyStatus');
+ if(!trigger||!root||!select||trigger.disabled)return;
+ if(!document.getElementById('videoAccessToken')?.value.trim()){if(status)status.textContent='Enter the owner access token configured in Render before exporting.';return;}
+ if(!assemblyQueue.length){if(status)status.textContent='Add at least one completed scene clip before exporting.';return;}
+ if(!window.confirm('Export both 16:9 landscape and 9:16 portrait MP4s using the current scene queue, trims, transitions, audio and subtitles?\n\nReference2Video will run two FFmpeg exports sequentially to avoid competing for server CPU and memory. This does not call a paid AI provider. The two files use storage space separately.'))return;
+
+ const originalAspect=select.value||'16:9';
+ const panel=document.querySelector('.assembly-panel');
+ const previousPointerEvents=panel?.style.pointerEvents||'';
+ const controls=Array.from(document.querySelectorAll('.assembly-panel input, .assembly-panel select, .assembly-panel textarea, .assembly-panel button'));
+ const previousDisabled=controls.map(control=>control.disabled);
+ const mainButton=document.getElementById('assembleBtn');
+ root.innerHTML='<div class="batch-assembly-grid"><section class="batch-assembly-card"><h3>16:9 · Landscape</h3><div id="assemblyOutputLandscape" class="batch-assembly-result"><small>Waiting to start…</small></div></section><section class="batch-assembly-card"><h3>9:16 · Portrait</h3><div id="assemblyOutputPortrait" class="batch-assembly-result"><small>Waiting to start…</small></div></section></div>';
+ controls.forEach(control=>{control.disabled=true;});
+ if(panel)panel.style.pointerEvents='none';
+ if(status)status.textContent='Preparing two sequential FFmpeg exports. Editing controls are temporarily locked so both outputs use the same settings.';
+
+ let results=[];
+ try{
+  results=await window.Reference2VideoBatchExport.runSequentialExports(['16:9','9:16'],async aspect=>{
+   select.value=aspect;
+   renderAssemblyVideoPreview();
+   const target=document.getElementById(aspect==='16:9'?'assemblyOutputLandscape':'assemblyOutputPortrait');
+   if(target)target.innerHTML='<small>Starting '+aspect+' export…</small>';
+   const completed=await createAssembly({aspect,output:target,button:{disabled:false},confirm:false});
+   if(!completed&&target&&!target.querySelector('.generation-error')){
+    target.innerHTML='<p class="generation-error">'+esc(status?.textContent||'This export did not complete. Review the assembly settings and retry.')+'</p>';
+   }
+   return completed;
+  });
+ }catch(error){
+  if(status)status.textContent='Could not start the dual-format export: '+error.message;
+ }finally{
+  select.value=originalAspect;
+  renderAssemblyVideoPreview();
+  controls.forEach((control,index)=>{control.disabled=previousDisabled[index];});
+  if(panel)panel.style.pointerEvents=previousPointerEvents;
+  if(mainButton)mainButton.disabled=!assemblyQueue.length||!assemblyQueue.every(id=>recentJobsById[id]?.artifact_available);
+  trigger.disabled=!assemblyQueue.length||!assemblyQueue.every(id=>recentJobsById[id]?.artifact_available);
+ }
+ const completed=results.filter(item=>item.success).length;
+ if(status){
+  status.textContent=completed===2
+   ?'Both exports completed: 16:9 landscape and 9:16 portrait. Download each file from its card below.'
+   :completed===1
+    ?'One of two exports completed. Open each format card below for its result or error; the other export was attempted separately.'
+    :'Neither export completed. Review the error shown in each format card and retry after correcting the issue.';
+ }
+}
+
 document.getElementById('assembleBtn')?.addEventListener('click',createAssembly);
+document.getElementById('assembleBothBtn')?.addEventListener('click',createBothAssemblies);
 document.getElementById('assemblyAspect')?.addEventListener('change',renderAssemblyVideoPreview);
 const subtitleSize=document.getElementById('subtitleSize'),subtitleSizeValue=document.getElementById('subtitleSizeValue');
 if(subtitleSize&&subtitleSizeValue)subtitleSize.addEventListener('input',()=>{subtitleSizeValue.textContent=subtitleSize.value+'%';renderSubtitleOverlay(audioTimelinePlayheadSeconds);});
