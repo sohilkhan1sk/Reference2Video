@@ -71,10 +71,17 @@
     }
     return result;
   }
-  function normalizeTrack(raw, defaultGain) {
+  function normalizeAssetId(value, allow) {
+    if (!allow || value == null || value === "") return "";
+    const id = cleanText(value, 100, "");
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw new Error("A saved audio asset reference is invalid.");
+    return id;
+  }
+  function normalizeTrack(raw, defaultGain, allowAssetId) {
     const source = raw && typeof raw === "object" ? raw : {};
     return {
       file_name: safeFileName(source.file_name),
+      asset_id: normalizeAssetId(source.asset_id, allowAssetId),
       gain: finiteNumber(source.gain, defaultGain, 0, 2, "Audio gain"),
       processing: normalizeProcessing(source.processing)
     };
@@ -138,6 +145,7 @@
       return {
         id,
         file_name: safeFileName(source.file_name),
+        asset_id: normalizeAssetId(source.asset_id, !settings.newId),
         start_seconds: finiteNumber(source.start_seconds, 0, 0, 900, "SFX start time"),
         gain: finiteNumber(source.gain, 1, 0, 2, "SFX gain"),
         processing: normalizeProcessing(source.processing)
@@ -185,8 +193,8 @@
         selected_idea: selectedIdea,
         assembly: { aspect_ratio: aspect, queue, edits_by_id: edits },
         audio: {
-          voiceover: normalizeTrack(audioSource.voiceover, 1),
-          music: normalizeTrack(audioSource.music, 0.18),
+          voiceover: normalizeTrack(audioSource.voiceover, 1, !settings.newId),
+          music: normalizeTrack(audioSource.music, 0.18, !settings.newId),
           sfx
         },
         subtitles: {

@@ -275,3 +275,14 @@
  .batch-assembly-grid{grid-template-columns:1fr;}
  .batch-assembly-result video{max-height:300px;}
 }
+
+
+.cloud-audio-assets{margin-top:16px;padding-top:14px;border-top:1px solid var(--line,#303744)}
+.cloud-audio-assets>p{color:var(--muted,#a4adbb);font-size:.88rem;line-height:1.5}
+.cloud-audio-assets .project-cloud-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.cloud-audio-assets .project-manager-open{display:grid;grid-template-columns:minmax(180px,1fr) auto;gap:8px;align-items:end}
+.cloud-audio-assets select{width:100%;min-width:0}
+.cloud-audio-assets .project-cloud-status{display:block;margin-top:8px}
+@media(max-width:640px){.cloud-audio-assets .project-manager-open{grid-template-columns:1fr}.cloud-audio-assets .project-cloud-actions button{flex:1 1 100%}}
+
+.audio-clear{margin:4px 0 10px;padding:6px 10px;font-size:.78rem}

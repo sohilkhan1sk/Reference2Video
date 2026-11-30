@@ -80,3 +80,54 @@ test("delete uses revision-checked DELETE request", async () => {
   assert.equal(captured.options.method, "DELETE");
   assert.deepEqual(JSON.parse(captured.options.body), { expected_revision: 3 });
 });
+
+
+test("uploads an audio asset as multipart without persisting the owner token", async () => {
+  let captured;
+  const blob = new Blob(["fake audio"], { type: "audio/mpeg" });
+  Object.defineProperty(blob, "name", { value: "voice.mp3" });
+  const client = createClient({
+    getToken: () => "owner-secret",
+    fetch: async (url, options) => {
+      captured = { url, options };
+      return response(201, { asset: { asset_id: "asset-1", file_name: "voice.mp3" } });
+    }
+  });
+  const result = await client.uploadAsset("project-1", "voiceover", "main", blob);
+  assert.equal(result.asset.asset_id, "asset-1");
+  assert.equal(captured.options.method, "POST");
+  assert.equal(captured.options.headers["X-Owner-Token"], "owner-secret");
+  assert.equal(captured.options.headers["Content-Type"], undefined);
+  assert.equal(captured.options.body instanceof FormData, true);
+});
+
+test("lists, downloads and deletes project audio assets with owner authorization", async () => {
+  const calls = [];
+  const client = createClient({
+    getToken: () => "owner-secret",
+    fetch: async (url, options) => {
+      calls.push({ url, options });
+      if (url.endsWith("/file")) {
+        return { ok: true, status: 200, blob: async () => new Blob(["audio"], { type: "audio/wav" }) };
+      }
+      if (options.method === "DELETE") return response(200, { deleted: true });
+      return response(200, { assets: [{ asset_id: "asset-1" }] });
+    }
+  });
+  const listed = await client.listAssets("project-1");
+  assert.equal(listed.assets.length, 1);
+  const blob = await client.downloadAsset("project-1", "asset-1");
+  assert.equal(await blob.text(), "audio");
+  const deleted = await client.deleteAsset("project-1", "asset-1");
+  assert.equal(deleted.deleted, true);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(call => call.options.headers["X-Owner-Token"] === "owner-secret"));
+});
+
+test("rejects malformed project and asset IDs before upload or download", async () => {
+  let called = false;
+  const client = createClient({ getToken: () => "owner-secret", fetch: async () => { called = true; return response(200, {}); } });
+  assert.throws(() => client.listAssets("../bad"), /valid cloud project/i);
+  assert.throws(() => client.downloadAsset("project-1", "../asset"), /valid cloud audio asset/i);
+  assert.equal(called, false);
+});

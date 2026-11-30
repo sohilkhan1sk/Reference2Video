@@ -20,10 +20,26 @@ The Project Manager now has an owner-private server library in addition to brows
 - Projects are stored in the `saved_projects` table in the same database selected by `DATABASE_URL`. PostgreSQL is recommended for durable Render storage. If the app uses SQLite, cloud projects are stored on the server's local filesystem and may be lost when a Render instance is replaced or redeployed.
 - The library accepts up to 50 projects, with a 2 MB JSON limit per project. Server-side validation removes secret-named fields, validates the schema and timeline bounds, and rejects malformed IDs.
 - Each project has an integer revision. Updates and deletes use optimistic concurrency checks; if another browser saves a newer revision, the stale save is rejected with HTTP 409 rather than silently overwriting the newer project.
-- The library stores storyboard and editing metadata only. Reference video/audio bytes are not uploaded; reselect those files after reopening. Generated clip IDs reconnect through existing job history and private media storage. Deleting a cloud project does not delete generated clips or MP4 exports.
+- The library stores storyboard and editing metadata. Reference video bytes are not uploaded; selected audio files can be uploaded separately to the private project-asset store described below. Generated clip IDs reconnect through existing job history and private media storage. Deleting a cloud project does not delete generated clips or MP4 exports.
 - This is a single-owner workspace protected by one shared owner token, not a multi-user account system. Anyone who knows that token can access the entire project library. Keep it private and use a long random value.
 
 No new API key or paid provider request is required for project storage. Set `DATABASE_URL` to a Render PostgreSQL connection string if cloud projects must survive service restarts and redeploys.
+
+### Private cloud audio assets
+
+Cloud projects can now retain voiceover, background music and timed SFX in a separate private S3-compatible object store.
+
+- First save the project to the private cloud library. Then explicitly click **Upload selected audio** to upload the current voiceover, music and SFX files. Browser autosave never uploads media.
+- Storage uses the existing `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, optional `S3_ENDPOINT_URL`, `S3_REGION` and `S3_PREFIX` settings. The bucket must remain private. Cloudflare R2, AWS S3, Backblaze B2 S3 API and compatible endpoints are supported by the existing S3 client.
+- No new secret or provider credential is required. If the S3 settings are absent, project metadata still works but cloud audio upload returns HTTP 503 with a setup explanation; local assembly uploads continue to work as before.
+- Each voiceover/music file is limited to 20 MB; each SFX file is limited to 10 MB. A project may retain up to 30 assets. Supported formats are MP3, WAV, M4A, AAC, OGG, FLAC, OPUS and AIFF.
+- Project metadata stores only an asset ID, original filename and track settings. The audio bytes are stored under the private `projects/<project-id>/assets/` object prefix. The owner-token-protected API restores the bytes into the browser editor when a cloud project is opened, so the audio preview and existing FFmpeg assembly form can reuse the restored files.
+- Replacing a local audio file clears its previous asset link. Upload the replacement and save the cloud project to link the new asset. Unused older assets can be selected and deleted from the asset manager. An asset that is still referenced by the saved project cannot be deleted.
+- Asset deletion is separate from project deletion. A cloud project with retained audio assets cannot be deleted until those assets are explicitly removed; generated clips and exports are never deleted by this workflow.
+- Portable JSON imports create a new project ID and intentionally clear cloud asset IDs, because private assets belong to the original cloud project. The local filenames/settings remain as a reminder to reselect or upload the media for the imported copy.
+- Asset downloads are owner-token protected and sent with `Cache-Control: no-store`; no public bucket URLs or persistent presigned URLs are exposed to the browser.
+
+The existing project database must be PostgreSQL for durable project/asset metadata on Render, and the existing private S3-compatible bucket must be configured for durable audio bytes. No new paid AI service is called by upload, restore, or delete.
 
 ## Video provider, model and cost
 

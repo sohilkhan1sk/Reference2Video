@@ -964,8 +964,15 @@ function addSfxCue(savedCue,suppressRender){
  const file=row.querySelector('[data-sfx-file]');
  const savedName=String(savedCue?.file_name||'');
  file.dataset.savedFileName=savedName;
- row.querySelector('[data-sfx-name]').textContent=savedName?'Re-select after opening: '+savedName:'No file selected · max 10 MB';
- file.addEventListener('change',()=>{file.dataset.savedFileName=file.files?.[0]?.name||'';row.querySelector('[data-sfx-name]').textContent=file.files?.[0]?.name||'No file selected · max 10 MB';});
+ file.dataset.cloudAssetId=String(savedCue?.asset_id||'');
+ row.querySelector('[data-sfx-name]').textContent=file.dataset.cloudAssetId
+  ?'Private cloud asset · '+savedName
+  :(savedName?'Re-select after opening: '+savedName:'No file selected · max 10 MB');
+ file.addEventListener('change',()=>{
+  file.dataset.savedFileName=file.files?.[0]?.name||'';
+  file.dataset.cloudAssetId='';
+  row.querySelector('[data-sfx-name]').textContent=file.files?.[0]?.name||'No file selected · max 10 MB';
+ });
  const set=(selector,value)=>{const input=row.querySelector(selector);if(input&&value!==undefined&&value!==null)input.value=String(value);};
  set('[data-sfx-start]',savedCue?.start_seconds??0);
  set('[data-sfx-gain]',Math.round(Number(savedCue?.gain??1)*100));
@@ -1025,7 +1032,17 @@ async function createAssembly(options){
  const voiceover=document.getElementById('voiceoverFile')?.files?.[0]||null;
  const music=document.getElementById('musicFile')?.files?.[0]||null;
  const missingSavedAssets=missingRestoredAudioAssets();
- if(missingSavedAssets.length){if(status)status.textContent='Re-select these saved audio files before assembly: '+missingSavedAssets.join(', ')+'. Project files store names and settings, not private media bytes.';return false;}
+ if(missingSavedAssets.length){if(status)status.textContent='Restore or re-select these saved audio files before assembly: '+missingSavedAssets.join(', ')+'. Cloud audio assets are downloaded into the editor when you open the cloud project.';return false;}
+ const unresolvedAssetInputs=[];
+ for(const id of ['voiceoverFile','musicFile']){
+  const input=document.getElementById(id);
+  if(input?.dataset.cloudAssetId&&!input.files?.length)unresolvedAssetInputs.push(input.dataset.savedFileName||id);
+ }
+ document.querySelectorAll('.sfx-cue').forEach(row=>{
+  const input=row.querySelector('[data-sfx-file]');
+  if(input?.dataset.cloudAssetId&&!input.files?.length)unresolvedAssetInputs.push(input.dataset.savedFileName||('SFX '+(Number(row.dataset.sfxId)+1)));
+ });
+ if(unresolvedAssetInputs.length){if(status)status.textContent='Cloud audio could not be restored: '+unresolvedAssetInputs.join(', ')+'. Click Restore cloud audio or reselect the files.';return false;}
  const soundEffects=[];
  for(const row of document.querySelectorAll('.sfx-cue')){
   const file=row.querySelector('[data-sfx-file]')?.files?.[0]||null;
@@ -1327,6 +1344,7 @@ function collectProjectState(){
   return {
    id:Number(row.dataset.sfxId),
    file_name:input?.files?.[0]?.name||input?.dataset.savedFileName||'',
+   asset_id:input?.dataset.cloudAssetId||'',
    start_seconds:read('start'),
    gain:read('gain')/100,
    processing:{
@@ -1357,11 +1375,13 @@ function collectProjectState(){
   audio:{
    voiceover:{
     file_name:selectedFileName('voiceoverFile'),
+    asset_id:document.getElementById('voiceoverFile')?.dataset.cloudAssetId||'',
     gain:Number(document.getElementById('voiceoverGain')?.value||100)/100,
     processing:projectTrackProcessing('voiceover')
    },
    music:{
     file_name:selectedFileName('musicFile'),
+    asset_id:document.getElementById('musicFile')?.dataset.cloudAssetId||'',
     gain:Number(document.getElementById('musicGain')?.value||18)/100,
     processing:projectTrackProcessing('music')
    },
@@ -1412,12 +1432,15 @@ function restoreNumericValue(id,value){
  const input=document.getElementById(id);
  if(input&&value!==undefined&&value!==null)input.value=String(value);
 }
-function restoreAudioFile(inputId,labelId,fileName){
+function restoreAudioFile(inputId,labelId,fileName,assetId){
  const input=document.getElementById(inputId),label=document.getElementById(labelId);
  if(!input)return;
  input.value='';
  input.dataset.savedFileName=String(fileName||'');
- if(label)label.textContent=fileName?'Re-select file after opening: '+fileName:'No file selected · optional';
+ input.dataset.cloudAssetId=String(assetId||'');
+ if(label)label.textContent=assetId
+  ?'Private cloud audio · restoring '+fileName
+  :(fileName?'Re-select file after opening: '+fileName:'No file selected · optional');
 }
 function restoreProjectState(project){
  const state=project.state||{};
@@ -1443,8 +1466,8 @@ function restoreProjectState(project){
 
  const audio=state.audio||{};
  const voice=audio.voiceover||{},music=audio.music||{};
- restoreAudioFile('voiceoverFile','voiceoverFileName',voice.file_name);
- restoreAudioFile('musicFile','musicFileName',music.file_name);
+ restoreAudioFile('voiceoverFile','voiceoverFileName',voice.file_name,voice.asset_id);
+ restoreAudioFile('musicFile','musicFileName',music.file_name,music.asset_id);
  restoreNumericValue('voiceoverGain',Math.round(Number(voice.gain??1)*100));
  restoreNumericValue('musicGain',Math.round(Number(music.gain??0.18)*100));
  const suffix={trim_start:'TrimStart',trim_end:'TrimEnd',fade_in:'FadeIn',fade_out_start:'FadeOutStart',fade_out:'FadeOut'};
@@ -1636,6 +1659,135 @@ function cloudProjectStatus(message,isError){
  el.textContent=message;
  el.classList.toggle('is-error',Boolean(isError));
 }
+
+function cloudAudioAssetStatus(message,isError){
+ const el=document.getElementById('cloudAudioAssetStatus');
+ if(!el)return;
+ el.textContent=message;
+ el.classList.toggle('is-error',Boolean(isError));
+}
+function setInputFileFromBlob(input,blob,fileName){
+ if(!input)throw new Error('Audio input is unavailable.');
+ if(typeof DataTransfer==='undefined'||typeof File==='undefined')throw new Error('This browser cannot restore cloud audio into the editor. Use a current version of Chrome.');
+ const file=new File([blob],fileName||'restored-audio', {type:blob.type||'application/octet-stream',lastModified:Date.now()});
+ const transfer=new DataTransfer();
+ transfer.items.add(file);
+ input.files=transfer.files;
+ input.dataset.savedFileName=file.name;
+}
+async function restoreCloudProjectAudio(project){
+ const projectId=project?.project_id;
+ if(!projectId)return [];
+ const audio=project.state?.audio||{};
+ const jobs=[];
+ const voice=audio.voiceover||{},music=audio.music||{};
+ if(voice.asset_id)jobs.push({kind:'voiceover',assetId:voice.asset_id,fileName:voice.file_name,input:document.getElementById('voiceoverFile'),label:document.getElementById('voiceoverFileName')});
+ if(music.asset_id)jobs.push({kind:'music',assetId:music.asset_id,fileName:music.file_name,input:document.getElementById('musicFile'),label:document.getElementById('musicFileName')});
+ for(const cue of (audio.sfx||[])){
+  if(!cue.asset_id)continue;
+  const row=Array.from(document.querySelectorAll('.sfx-cue')).find(item=>String(item.dataset.sfxId)===String(cue.id));
+  jobs.push({kind:'sfx',assetId:cue.asset_id,fileName:cue.file_name,input:row?.querySelector('[data-sfx-file]'),label:row?.querySelector('[data-sfx-name]')});
+ }
+ const failures=[];
+ for(const job of jobs){
+  try{
+   const blob=await cloudProjectClient().downloadAsset(projectId,job.assetId);
+   setInputFileFromBlob(job.input,blob,job.fileName);
+   job.input.dataset.cloudAssetId=job.assetId;
+   if(job.label)job.label.textContent='Restored from private cloud · '+(job.fileName||'audio asset');
+  }catch(error){
+   failures.push((job.kind==='sfx'?'SFX':job.kind)+' '+(job.fileName||job.assetId)+': '+error.message);
+  }
+ }
+ renderAudioTimeline();
+ return failures;
+}
+function currentProjectAssetIds(){
+ const project=makeCurrentProject();
+ const audio=project.state?.audio||{};
+ const ids=new Set();
+ for(const kind of ['voiceover','music'])if(audio[kind]?.asset_id)ids.add(audio[kind].asset_id);
+ (audio.sfx||[]).forEach(cue=>{if(cue.asset_id)ids.add(cue.asset_id);});
+ return ids;
+}
+async function refreshCloudAudioAssetOptions(projectId){
+ const select=document.getElementById('cloudAudioAssets');
+ if(!select)return [];
+ if(!projectId){select.innerHTML='<option value="">Open a cloud project first</option>';return [];}
+ const data=await cloudProjectClient().listAssets(projectId);
+ const assets=Array.isArray(data.assets)?data.assets:[];
+ const used=currentData?currentProjectAssetIds():new Set();
+ const previous=select.value;
+ select.innerHTML='';
+ const placeholder=document.createElement('option');
+ placeholder.value='';
+ placeholder.textContent=assets.length?'Choose a stored audio asset':'No audio assets stored for this project';
+ select.appendChild(placeholder);
+ assets.forEach(asset=>{
+  const option=document.createElement('option');
+  option.value=asset.asset_id;
+  option.textContent=(asset.kind.toUpperCase()+' · '+asset.file_name+' · '+(Number(asset.size_bytes)/1024/1024).toFixed(1)+' MB'+(used.has(asset.asset_id)?' · IN USE':''));
+  option.dataset.inUse=used.has(asset.asset_id)?'1':'0';
+  select.appendChild(option);
+ });
+ if(previous&&assets.some(asset=>asset.asset_id===previous))select.value=previous;
+ const remove=document.getElementById('deleteCloudAudioAssetBtn');
+ if(remove)remove.disabled=!select.value||Boolean(select.selectedOptions[0]?.dataset.inUse);
+ cloudAudioAssetStatus(assets.length+' private audio asset(s) stored for this cloud project. '+(data.media_storage_configured?'Private S3-compatible storage is active.':'Private object storage is not configured.'),false);
+ return assets;
+}
+async function uploadCloudAudioAssetsNow(){
+ if(!currentData)throw new Error('Analyze or open a storyboard before uploading audio assets.');
+ await saveCloudProjectNow();
+ const projectId=activeProjectId;
+ const tasks=[];
+ for(const [kind,inputId,slot] of [
+  ['voiceover','voiceoverFile','main'],
+  ['music','musicFile','main']
+ ]){
+  const input=document.getElementById(inputId);
+  const file=input?.files?.[0];
+  if(file&&!input.dataset.cloudAssetId)tasks.push({kind,slot,input,file});
+ }
+ for(const row of document.querySelectorAll('.sfx-cue')){
+  const input=row.querySelector('[data-sfx-file]');
+  const file=input?.files?.[0];
+  if(file&&!input.dataset.cloudAssetId)tasks.push({kind:'sfx',slot:String(row.dataset.sfxId),input,file});
+ }
+ if(!tasks.length){
+  await refreshCloudAudioAssetOptions(projectId);
+  cloudAudioAssetStatus('No new local audio files to upload. Existing cloud assets are already linked or no audio is selected.');
+  return;
+ }
+ let uploaded=0;
+ const failures=[];
+ for(const task of tasks){
+  try{
+   const result=await cloudProjectClient().uploadAsset(projectId,task.kind,task.slot,task.file);
+   task.input.dataset.cloudAssetId=result.asset.asset_id;
+   task.input.dataset.savedFileName=task.file.name;
+   uploaded++;
+  }catch(error){
+   failures.push(task.kind.toUpperCase()+': '+error.message);
+  }
+ }
+ if(uploaded)await saveCloudProjectNow();
+ await refreshCloudAudioAssetOptions(projectId);
+ if(failures.length)throw new Error('Uploaded '+uploaded+' asset(s); '+failures.length+' failed. '+failures.join(' | '));
+ cloudAudioAssetStatus('Uploaded '+uploaded+' audio asset(s) to private storage and linked them to cloud project "'+(document.getElementById('projectName')?.value||'')+'".');
+}
+async function deleteCloudAudioAssetNow(){
+ const projectId=activeProjectId;
+ const select=document.getElementById('cloudAudioAssets');
+ const assetId=select?.value;
+ if(!projectId||!assetId)throw new Error('Choose a stored audio asset first.');
+ const option=select.selectedOptions[0];
+ if(option?.dataset.inUse==='1')throw new Error('This asset is still used by the saved project. Replace or clear that track and save the cloud project before deleting it.');
+ if(!window.confirm('Delete this audio asset from private storage? This does not delete the project or generated video clips.'))return;
+ await cloudProjectClient().deleteAsset(projectId,assetId);
+ await refreshCloudAudioAssetOptions(projectId);
+ cloudAudioAssetStatus('Deleted the selected private audio asset. Project and generated clips were not deleted.');
+}
 function updateCloudProjectControls(){
  const token=Boolean(document.getElementById('videoAccessToken')?.value.trim());
  const selected=Boolean(document.getElementById('cloudProjects')?.value);
@@ -1647,6 +1799,14 @@ function updateCloudProjectControls(){
  if(refresh)refresh.disabled=!token;
  if(open)open.disabled=!token||!selected;
  if(remove)remove.disabled=!token||!selected;
+ const uploadAssets=document.getElementById('uploadCloudAudioBtn');
+ const refreshAssets=document.getElementById('refreshCloudAudioAssetsBtn');
+ const deleteAsset=document.getElementById('deleteCloudAudioAssetBtn');
+ if(uploadAssets)uploadAssets.disabled=!token||!currentData;
+ if(refreshAssets)refreshAssets.disabled=!token||!activeProjectId;
+ if(deleteAsset)deleteAsset.disabled=!token||!activeProjectId||!document.getElementById('cloudAudioAssets')?.value||Boolean(document.getElementById('cloudAudioAssets')?.selectedOptions[0]?.dataset.inUse);
+ const restoreAssets=document.getElementById('restoreCloudAudioBtn');
+ if(restoreAssets)restoreAssets.disabled=!token||!activeProjectId||!currentData;
 }
 async function refreshCloudProjectOptions(options){
  const settings=options||{};
@@ -1715,6 +1875,9 @@ async function openCloudProjectNow(){
   ?projectAutosaveController.withSuspended(()=>restoreProjectState(remote.project))
   :restoreProjectState(remote.project);
  cloudProjectRevisionById.set(id,remote.revision);
+ const assetFailures=await restoreCloudProjectAudio(remote.project);
+ await refreshCloudAudioAssetOptions(id);
+ if(assetFailures.length)cloudAudioAssetStatus('Some cloud audio assets could not be restored: '+assetFailures.join(' | '),true);
  let localCopySaved=true;
  try{
   saveProjectSnapshot();
@@ -1722,14 +1885,17 @@ async function openCloudProjectNow(){
  }catch(_){
   localCopySaved=false;
  }
- const extra=Array.isArray(notes)?notes.join(' '):'';
- cloudProjectStatus('Opened "'+remote.project.name+'" from the private cloud library at revision '+remote.revision+'. '+(localCopySaved?'A local working copy was saved. ':'Local browser backup failed. ')+extra+' Reference/audio files still need to be reselected; generated clips reconnect by job ID when history is loaded.');
+ const remainingAudio=missingRestoredAudioAssets();
+ const extraNotes=(Array.isArray(notes)?notes:[]).filter(note=>!note.startsWith('Re-select audio files:'));
+ if(remainingAudio.length)extraNotes.push('Audio files still unavailable: '+remainingAudio.join(', ')+'. Retry Restore cloud audio or reselect the originals.');
+ const extra=extraNotes.join(' ');
+ cloudProjectStatus('Opened "'+remote.project.name+'" from the private cloud library at revision '+remote.revision+'. '+(localCopySaved?'A local working copy was saved. ':'Local browser backup failed. ')+extra+' Audio assets are restored from private storage when available; the original reference video still needs to be reselected for another analysis. Generated clips reconnect by job ID when history is loaded.');
  updateCloudProjectControls();
 }
 async function deleteCloudProjectNow(){
  const id=document.getElementById('cloudProjects')?.value;
  if(!id)throw new Error('Choose a cloud project first.');
- if(!window.confirm('Delete this project from the private server library? This does not delete generated clips, exports, or your browser-local copy.'))return;
+ if(!window.confirm('Delete this project from the private server library? Delete its private audio assets separately first. Generated clips, exports and your browser-local copy are not deleted.'))return;
  const remote=await cloudProjectClient().getProject(id);
  await cloudProjectClient().deleteProject(id,remote.revision);
  cloudProjectRevisionById.delete(id);
@@ -1776,6 +1942,56 @@ document.getElementById('deleteCloudProjectBtn')?.addEventListener('click',async
 });
 document.getElementById('cloudProjects')?.addEventListener('change',updateCloudProjectControls);
 document.getElementById('videoAccessToken')?.addEventListener('input',updateCloudProjectControls);
+document.getElementById('uploadCloudAudioBtn')?.addEventListener('click',async()=>{
+ const button=document.getElementById('uploadCloudAudioBtn');
+ if(button)button.disabled=true;
+ try{await uploadCloudAudioAssetsNow();}
+ catch(error){cloudAudioAssetStatus(error.message,true);}
+ finally{updateCloudProjectControls();}
+});
+document.getElementById('refreshCloudAudioAssetsBtn')?.addEventListener('click',async()=>{
+ try{await refreshCloudAudioAssetOptions(activeProjectId);}
+ catch(error){cloudAudioAssetStatus(error.message,true);}
+ finally{updateCloudProjectControls();}
+});
+document.getElementById('restoreCloudAudioBtn')?.addEventListener('click',async()=>{
+ const button=document.getElementById('restoreCloudAudioBtn');
+ if(button)button.disabled=true;
+ try{
+  const project=makeCurrentProject();
+  const failures=await restoreCloudProjectAudio(project);
+  await refreshCloudAudioAssetOptions(activeProjectId);
+  cloudAudioAssetStatus(failures.length?'Some assets could not be restored: '+failures.join(' | '):'All linked cloud audio assets were restored into the editor.',Boolean(failures.length));
+ }catch(error){cloudAudioAssetStatus(error.message,true);}
+ finally{updateCloudProjectControls();}
+});
+document.getElementById('deleteCloudAudioAssetBtn')?.addEventListener('click',async()=>{
+ const button=document.getElementById('deleteCloudAudioAssetBtn');
+ if(button)button.disabled=true;
+ try{await deleteCloudAudioAssetNow();}
+ catch(error){cloudAudioAssetStatus(error.message,true);}
+ finally{updateCloudProjectControls();}
+});
+['voiceoverFile','musicFile'].forEach(id=>{
+ const input=document.getElementById(id);
+ input?.addEventListener('change',()=>{
+  if(input.files?.length)input.dataset.cloudAssetId='';
+  input.dataset.savedFileName=input.files?.[0]?.name||'';
+ });
+});
+function clearAudioTrack(inputId,labelId){
+ const input=document.getElementById(inputId),label=document.getElementById(labelId);
+ if(!input)return;
+ input.value='';
+ input.dataset.savedFileName='';
+ input.dataset.cloudAssetId='';
+ if(label)label.textContent='No file selected · optional';
+ input.dispatchEvent(new Event('change',{bubbles:true}));
+ renderAudioTimeline();
+}
+document.getElementById('clearVoiceoverBtn')?.addEventListener('click',()=>clearAudioTrack('voiceoverFile','voiceoverFileName'));
+document.getElementById('clearMusicBtn')?.addEventListener('click',()=>clearAudioTrack('musicFile','musicFileName'));
+document.getElementById('cloudAudioAssets')?.addEventListener('change',updateCloudProjectControls);
 if(typeof MutationObserver!=='undefined'){
  const cloudEditorObserver=new MutationObserver(()=>updateCloudProjectControls());
  ['ideas','scenes'].forEach(id=>{

@@ -6,6 +6,7 @@ temporary storage. Buckets must remain private; downloads use short-lived
 presigned GET URLs.
 """
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -107,11 +108,20 @@ def _bucket_and_key(storage_uri):
     values, _endpoint, _region, prefix = _settings()
     parsed = urlsplit(str(storage_uri or ""))
     key = parsed.path.lstrip("/")
-    allowed_prefixes = (f"{prefix}/clips/", f"{prefix}/exports/")
+    allowed_prefixes = (f"{prefix}/clips/", f"{prefix}/exports/", f"{prefix}/projects/")
     if parsed.scheme != "s3" or parsed.netloc != values["S3_BUCKET"]:
         raise ValueError("The stored media reference does not match the configured bucket.")
     if not key.startswith(allowed_prefixes) or ".." in key.split("/"):
         raise ValueError("The stored media reference is outside the configured media folders.")
+    if key.startswith(f"{prefix}/projects/"):
+        relative = key[len(f"{prefix}/"):]
+        parts = relative.split("/")
+        if (
+            len(parts) != 4 or parts[0] != "projects" or parts[2] != "assets"
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", parts[1])
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}\.(mp3|wav|m4a|aac|ogg|flac|opus|aiff)", parts[3], re.I)
+        ):
+            raise ValueError("The stored project-asset reference is invalid.")
     return values["S3_BUCKET"], key
 
 
@@ -163,3 +173,73 @@ def presigned_video_url(storage_uri, download=False):
         },
         ExpiresIn=expires,
     )
+
+
+_AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus", ".aiff"}
+
+
+def _project_asset_key(project_id, asset_id, extension):
+    _values, _endpoint, _region, prefix = _settings()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", str(project_id or "")):
+        raise ValueError("Invalid project ID for object storage.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", str(asset_id or "")):
+        raise ValueError("Invalid project asset ID for object storage.")
+    extension = str(extension or "").lower()
+    if extension not in _AUDIO_EXTENSIONS:
+        raise ValueError("Unsupported project audio asset extension.")
+    return f"{prefix}/projects/{project_id}/assets/{asset_id}{extension}"
+
+
+def upload_project_asset_file(path, project_id, asset_id, extension, content_type):
+    """Upload one audio asset to a private project-scoped object key."""
+    values, _endpoint, _region, _prefix = _settings()
+    if not media_storage_configured():
+        raise RuntimeError("Private S3-compatible storage is required for cloud audio assets.")
+    file_path = Path(path)
+    if not file_path.is_file() or file_path.stat().st_size <= 0:
+        raise FileNotFoundError("Project audio asset is empty or missing.")
+    key = _project_asset_key(project_id, asset_id, extension)
+    with file_path.open("rb") as stream:
+        _client().put_object(
+            Bucket=values["S3_BUCKET"],
+            Key=key,
+            Body=stream,
+            ContentType=content_type or "application/octet-stream",
+            ContentDisposition=f'inline; filename="{asset_id}{extension}"',
+        )
+    return f"s3://{values['S3_BUCKET']}/{key}"
+
+
+def _project_asset_bucket_and_key(storage_uri):
+    bucket, key = _bucket_and_key(storage_uri)
+    _values, _endpoint, _region, prefix = _settings()
+    if not key.startswith(f"{prefix}/projects/"):
+        raise ValueError("The storage reference is not a project audio asset.")
+    return bucket, key
+
+
+def read_project_asset_bytes(storage_uri, max_bytes=20 * 1024 * 1024):
+    """Read a small private audio object for an owner-authenticated browser restore."""
+    bucket, key = _project_asset_bucket_and_key(storage_uri)
+    response = _client().get_object(Bucket=bucket, Key=key)
+    body = response.get("Body")
+    try:
+        content_length = int(response.get("ContentLength") or 0)
+        if content_length > max_bytes:
+            raise ValueError("Stored project audio asset exceeds the allowed size.")
+        payload = body.read(max_bytes + 1)
+        if len(payload) > max_bytes:
+            raise ValueError("Stored project audio asset exceeds the allowed size.")
+        if not payload:
+            raise RuntimeError("Object storage returned an empty project audio asset.")
+        return payload
+    finally:
+        if body and hasattr(body, "close"):
+            body.close()
+
+
+def delete_project_asset_object(storage_uri):
+    """Delete one project audio object; metadata deletion is handled by job_store."""
+    bucket, key = _bucket_and_key(storage_uri)
+    _client().delete_object(Bucket=bucket, Key=key)
+    return True

@@ -1,4 +1,5 @@
-import os, json, uuid, threading, subprocess, time, shutil, hmac, math
+import os, json, uuid, threading, subprocess, time, shutil, hmac, math, mimetypes
+from io import BytesIO
 from pathlib import Path
 from flask import Flask, render_template, request, jsonify, send_file, redirect
 from werkzeug.utils import secure_filename
@@ -17,11 +18,14 @@ from job_store import (
     create_assembly_job, update_assembly_job, get_assembly_job_record,
     mark_stale_assembly_jobs, job_store_backend,
     list_project_records, get_project_record, save_project_record, delete_project_record,
-    ProjectRevisionConflict, ProjectLimitExceeded, ProjectNotFoundError,
+    ProjectRevisionConflict, ProjectLimitExceeded, ProjectNotFoundError, ProjectHasAssetsError,
+    save_project_asset_record, list_project_asset_records, get_project_asset_record,
+    delete_project_asset_record,
 )
 from media_store import (
     media_storage_configured, media_storage_backend, upload_video_file,
     upload_assembly_file, download_video_file, object_exists, presigned_video_url,
+    upload_project_asset_file, read_project_asset_bytes, delete_project_asset_object,
 )
 
 load_dotenv()
@@ -857,9 +861,38 @@ def list_saved_projects():
     return jsonify(
         projects=list_project_records(50),
         storage_backend=job_store_backend(),
+        media_storage_backend=media_storage_backend(),
+        media_storage_configured=media_storage_configured(),
         max_projects=50,
         max_project_bytes=MAX_PROJECT_BYTES,
     ), 200
+
+
+def _project_audio_asset_references(project):
+    state = project.get("state") or {}
+    audio = state.get("audio") or {}
+    references = []
+    for kind in ("voiceover", "music"):
+        asset_id = (audio.get(kind) or {}).get("asset_id")
+        if asset_id:
+            references.append((kind, asset_id))
+    for cue in audio.get("sfx") or []:
+        asset_id = (cue or {}).get("asset_id")
+        if asset_id:
+            references.append(("sfx", asset_id))
+    return references
+
+
+def _project_asset_is_referenced(project_id, asset_id):
+    record = get_project_record(project_id)
+    if not record:
+        return False
+    try:
+        project = parse_project_payload(record["payload_json"], project_id)
+    except ProjectPayloadError:
+        # Fail closed: do not delete an asset if its owning project cannot be parsed.
+        return True
+    return any(reference_id == asset_id for _kind, reference_id in _project_audio_asset_references(project))
 
 
 @app.get("/api/projects/<project_id>")
@@ -901,6 +934,12 @@ def save_cloud_project(project_id):
         return jsonify(error="Expected revision must be a non-negative integer (use 0 for a new project)."), 400
     try:
         project = normalize_project_payload(data.get("project"), project_id)
+        for kind, asset_id in _project_audio_asset_references(project):
+            asset = get_project_asset_record(project_id, asset_id)
+            if not asset or asset.get("kind") != kind:
+                raise ProjectPayloadError(
+                    f"The saved {kind} asset reference is missing or belongs to another project. Re-upload that audio asset."
+                )
         payload_json = serialize_project_payload(project, project_id)
         record = save_project_record(
             project_id, project["name"], payload_json, expected_revision
@@ -920,6 +959,154 @@ def save_cloud_project(project_id):
     ), status_code
 
 
+@app.get("/api/projects/<project_id>/assets")
+def list_cloud_project_assets(project_id):
+    if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
+        return jsonify(error="Owner access token is missing or invalid."), 403
+    if not is_valid_project_id(project_id):
+        return jsonify(error="Invalid project ID."), 400
+    if not get_project_record(project_id):
+        return jsonify(error="Cloud project was not found."), 404
+    return jsonify(
+        assets=list_project_asset_records(project_id, 30),
+        storage_backend=media_storage_backend(),
+        media_storage_configured=media_storage_configured(),
+        max_assets=30,
+    ), 200
+
+
+@app.post("/api/projects/<project_id>/assets")
+def upload_cloud_project_asset(project_id):
+    if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
+        return jsonify(error="Owner access token is missing or invalid."), 403
+    if not is_valid_project_id(project_id):
+        return jsonify(error="Invalid project ID."), 400
+    if not get_project_record(project_id):
+        return jsonify(error="Save this project to the cloud before uploading audio assets."), 404
+    if not media_storage_configured():
+        return jsonify(error="Private cloud audio storage is not configured. Add the existing S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY settings in Render; the bucket must remain private."), 503
+    uploaded = request.files.get("file")
+    if not uploaded or not uploaded.filename:
+        return jsonify(error="Choose an audio file to upload."), 400
+    kind = str(request.form.get("kind", "")).strip().lower()
+    slot = str(request.form.get("slot", "")).strip()
+    if kind in {"voiceover", "music"}:
+        if slot != "main":
+            return jsonify(error="Voiceover and music assets must use the main slot."), 400
+        max_bytes = MAX_AUDIO_FILE_BYTES
+    elif kind == "sfx":
+        if slot not in {str(index) for index in range(MAX_SFX_CUES)}:
+            return jsonify(error="SFX slot must be between 0 and 5."), 400
+        max_bytes = MAX_SFX_FILE_BYTES
+    else:
+        return jsonify(error="Asset kind must be voiceover, music or sfx."), 400
+    safe_name = secure_filename(uploaded.filename)
+    extension = Path(safe_name).suffix.lower()
+    if extension not in ALLOWED_AUDIO_EXTENSIONS:
+        allowed = ", ".join(sorted(ALLOWED_AUDIO_EXTENSIONS))
+        return jsonify(error=f"Audio assets must use one of these formats: {allowed}."), 400
+
+    work_dir = GENERATED_DIR / "project_asset_work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    asset_id = uuid.uuid4().hex
+    temporary_path = work_dir / f"{asset_id}{extension}"
+    storage_uri = None
+    try:
+        uploaded.save(temporary_path)
+        size_bytes = temporary_path.stat().st_size if temporary_path.is_file() else 0
+        if size_bytes <= 0:
+            return jsonify(error="The selected audio file is empty."), 400
+        if size_bytes > max_bytes:
+            limit_mb = max_bytes // (1024 * 1024)
+            return jsonify(error=f"Keep this {kind} file at or below {limit_mb} MB."), 413
+        content_type = mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+        storage_uri = upload_project_asset_file(
+            temporary_path, project_id, asset_id, extension, content_type
+        )
+        record = save_project_asset_record(
+            asset_id, project_id, kind, slot, safe_name, content_type,
+            size_bytes, storage_uri,
+        )
+    except ProjectLimitExceeded as exc:
+        if storage_uri:
+            try:
+                delete_project_asset_object(storage_uri)
+            except Exception:
+                app.logger.exception("Could not clean up rejected project asset %s", asset_id)
+        return jsonify(error=str(exc), code="asset_limit"), 409
+    except Exception as exc:
+        if storage_uri:
+            try:
+                delete_project_asset_object(storage_uri)
+            except Exception:
+                app.logger.exception("Could not clean up failed project asset %s", asset_id)
+        app.logger.exception("Project audio asset upload failed for %s", project_id)
+        return jsonify(error="Could not store this audio asset in private object storage. Check bucket credentials and permissions."), 503
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+    return jsonify(asset={
+        "asset_id": record["asset_id"],
+        "project_id": record["project_id"],
+        "kind": record["kind"],
+        "slot": record["slot"],
+        "file_name": record["file_name"],
+        "content_type": record["content_type"],
+        "size_bytes": record["size_bytes"],
+        "created_at": record["created_at"],
+    }), 201
+
+
+@app.get("/api/projects/<project_id>/assets/<asset_id>/file")
+def download_cloud_project_asset(project_id, asset_id):
+    if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
+        return jsonify(error="Owner access token is missing or invalid."), 403
+    if not is_valid_project_id(project_id) or not is_valid_project_id(asset_id):
+        return jsonify(error="Invalid project or asset ID."), 400
+    asset = get_project_asset_record(project_id, asset_id)
+    if not asset:
+        return jsonify(error="Project audio asset was not found."), 404
+    max_bytes = MAX_SFX_FILE_BYTES if asset["kind"] == "sfx" else MAX_AUDIO_FILE_BYTES
+    try:
+        payload = read_project_asset_bytes(asset["storage_uri"], max_bytes=max_bytes)
+    except Exception:
+        app.logger.exception("Could not read private project audio asset %s", asset_id)
+        return jsonify(error="The private audio asset could not be restored. Check object-storage permissions."), 503
+    response = send_file(
+        BytesIO(payload),
+        mimetype=asset["content_type"],
+        as_attachment=False,
+        download_name=asset["file_name"],
+        max_age=0,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.delete("/api/projects/<project_id>/assets/<asset_id>")
+def delete_cloud_project_asset(project_id, asset_id):
+    if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
+        return jsonify(error="Owner access token is missing or invalid."), 403
+    if not is_valid_project_id(project_id) or not is_valid_project_id(asset_id):
+        return jsonify(error="Invalid project or asset ID."), 400
+    asset = get_project_asset_record(project_id, asset_id)
+    if not asset:
+        return jsonify(error="Project audio asset was not found."), 404
+    if _project_asset_is_referenced(project_id, asset_id):
+        return jsonify(
+            error="This asset is still referenced by the saved project. Replace or clear that audio track and save the cloud project before deleting the asset.",
+            code="asset_in_use",
+        ), 409
+    try:
+        delete_project_asset_object(asset["storage_uri"])
+        delete_project_asset_record(project_id, asset_id)
+    except Exception:
+        app.logger.exception("Could not delete private project audio asset %s", asset_id)
+        return jsonify(error="Could not delete the stored audio asset. Its library record was retained."), 503
+    return jsonify(deleted=True, asset_id=asset_id), 200
+
+
 @app.delete("/api/projects/<project_id>")
 def delete_cloud_project(project_id):
     if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
@@ -936,6 +1123,8 @@ def delete_cloud_project(project_id):
         return jsonify(error=str(exc)), 404
     except ProjectRevisionConflict as exc:
         return jsonify(error=str(exc), code="revision_conflict"), 409
+    except ProjectHasAssetsError as exc:
+        return jsonify(error=str(exc), code="project_has_assets"), 409
     return jsonify(deleted=True, project_id=project_id), 200
 
 
