@@ -98,6 +98,17 @@ def normalize_project_payload(raw, expected_project_id, touch_updated_at=True):
         if not isinstance(scenes, list) or len(scenes) > 200:
             raise ProjectPayloadError("Each storyboard concept must contain no more than 200 scenes.")
 
+    audio = state.get("audio", {})
+    if not isinstance(audio, dict):
+        raise ProjectPayloadError("Audio settings are invalid.")
+    for track_name in ("voiceover", "music"):
+        track = audio.get(track_name, {})
+        if track is not None and not isinstance(track, dict):
+            raise ProjectPayloadError(track_name.title() + " settings are invalid.")
+        asset_id = (track or {}).get("asset_id")
+        if asset_id and not is_valid_project_id(asset_id):
+            raise ProjectPayloadError(track_name.title() + " asset reference is invalid.")
+
     selected = state.get("selected_idea", 0)
     if isinstance(selected, bool) or not isinstance(selected, int) or not 0 <= selected < len(ideas):
         raise ProjectPayloadError("The selected storyboard concept is invalid.")
@@ -122,6 +133,12 @@ def normalize_project_payload(raw, expected_project_id, touch_updated_at=True):
     sfx = audio.get("sfx", [])
     if not isinstance(sfx, list) or len(sfx) > 6:
         raise ProjectPayloadError("A project can contain at most six sound-effect references.")
+    for index, cue in enumerate(sfx, start=1):
+        if not isinstance(cue, dict):
+            raise ProjectPayloadError("Sound-effect cue " + str(index) + " is invalid.")
+        asset_id = cue.get("asset_id")
+        if asset_id and not is_valid_project_id(asset_id):
+            raise ProjectPayloadError("Sound-effect cue " + str(index) + " asset reference is invalid.")
 
     subtitles = state.get("subtitles", {})
     if not isinstance(subtitles, dict):
