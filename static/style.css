@@ -284,3 +284,5 @@
 .cloud-audio-assets select{width:100%;min-width:0}
 .cloud-audio-assets .project-cloud-status{display:block;margin-top:8px}
 @media(max-width:640px){.cloud-audio-assets .project-manager-open{grid-template-columns:1fr}.cloud-audio-assets .project-cloud-actions button{flex:1 1 100%}}
+
+.audio-clear{margin:4px 0 10px;padding:6px 10px;font-size:.78rem}
