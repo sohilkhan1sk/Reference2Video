@@ -45,6 +45,14 @@ class FakeS3Client:
         item = self.objects[(Bucket, Key)]
         Path(Filename).write_bytes(item["body"])
 
+    def get_object(self, Bucket, Key):
+        import io
+        item = self.objects[(Bucket, Key)]
+        return {"Body": io.BytesIO(item["body"]), "ContentLength": len(item["body"])}
+
+    def delete_object(self, Bucket, Key):
+        self.objects.pop((Bucket, Key), None)
+
     def generate_presigned_url(self, operation, Params, ExpiresIn):
         self.last_presign = (operation, Params, ExpiresIn)
         return "https://private.example/signed-video"
@@ -147,3 +155,25 @@ class MediaStoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_upload_read_and_delete_private_project_audio_asset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "voice.mp3"
+            path.write_bytes(b"private-audio")
+            uri = media_store.upload_project_asset_file(
+                path, "project-123", "asset-456", ".mp3", "audio/mpeg"
+            )
+            self.assertEqual(
+                uri,
+                "s3://private-r2-bucket/reference2video/projects/project-123/assets/asset-456.mp3",
+            )
+            self.assertEqual(media_store.read_project_asset_bytes(uri), b"private-audio")
+            self.assertTrue(media_store.delete_project_asset_object(uri))
+            self.assertFalse(media_store.object_exists(uri))
+
+    def test_rejects_project_audio_object_outside_project_prefix(self):
+        with self.assertRaises(ValueError):
+            media_store.read_project_asset_bytes(
+                "s3://private-r2-bucket/reference2video/clips/job-123.mp4"
+            )
