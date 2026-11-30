@@ -170,6 +170,23 @@ def init_job_store():
             CREATE INDEX IF NOT EXISTS idx_saved_projects_updated_at
             ON saved_projects (updated_at)
         """)
+        _execute(conn, """
+            CREATE TABLE IF NOT EXISTS project_assets (
+                asset_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                slot TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                storage_uri TEXT NOT NULL,
+                created_at DOUBLE PRECISION NOT NULL
+            )
+        """)
+        _execute(conn, """
+            CREATE INDEX IF NOT EXISTS idx_project_assets_project_created
+            ON project_assets (project_id, created_at)
+        """)
 
 
 def create_video_job(job_id, **fields):
@@ -342,6 +359,10 @@ class ProjectNotFoundError(RuntimeError):
     """Raised when a project is missing or was deleted."""
 
 
+class ProjectHasAssetsError(RuntimeError):
+    """Raised when a cloud project still owns separately managed media assets."""
+
+
 def list_project_records(limit=50):
     limit = max(1, min(int(limit), 100))
     with _connection() as conn:
@@ -417,6 +438,14 @@ def delete_project_record(project_id, expected_revision):
         current_revision = int(row["revision"])
         if expected_revision != current_revision:
             raise ProjectRevisionConflict("Cloud project changed before deletion. Refresh the library and try again.")
+        asset_count = _execute(
+            conn, "SELECT COUNT(*) AS total FROM project_assets WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()["total"]
+        if int(asset_count):
+            raise ProjectHasAssetsError(
+                "Delete this project's audio assets separately before deleting the cloud project."
+            )
         cursor = _execute(
             conn,
             "DELETE FROM saved_projects WHERE project_id = ? AND revision = ?",
@@ -424,4 +453,82 @@ def delete_project_record(project_id, expected_revision):
         )
         if cursor.rowcount != 1:
             raise ProjectRevisionConflict("Cloud project changed before deletion. Refresh the library and try again.")
+    return True
+
+
+def save_project_asset_record(asset_id, project_id, kind, slot, file_name,
+                              content_type, size_bytes, storage_uri):
+    if kind not in {"voiceover", "music", "sfx"}:
+        raise ValueError("Invalid project audio asset kind.")
+    if not isinstance(slot, str) or not slot or len(slot) > 20:
+        raise ValueError("Invalid project audio asset slot.")
+    if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes < 1:
+        raise ValueError("Invalid project audio asset size.")
+    now = time.time()
+    with _connection() as conn:
+        project = _execute(
+            conn, "SELECT project_id FROM saved_projects WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        if project is None:
+            raise ProjectNotFoundError("Save the cloud project before uploading its audio assets.")
+        count = _execute(
+            conn, "SELECT COUNT(*) AS total FROM project_assets WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()["total"]
+        if int(count) >= 30:
+            raise ProjectLimitExceeded("This project already has 30 stored audio assets. Delete an unused asset first.")
+        _execute(
+            conn,
+            """INSERT INTO project_assets
+               (asset_id, project_id, kind, slot, file_name, content_type,
+                size_bytes, storage_uri, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (asset_id, project_id, kind, slot, file_name, content_type,
+             size_bytes, storage_uri, now),
+        )
+    return get_project_asset_record(project_id, asset_id)
+
+
+def list_project_asset_records(project_id, limit=30):
+    limit = max(1, min(int(limit), 50))
+    with _connection() as conn:
+        rows = _execute(
+            conn,
+            """SELECT asset_id, project_id, kind, slot, file_name, content_type,
+                      size_bytes, created_at
+               FROM project_assets WHERE project_id = ?
+               ORDER BY created_at DESC LIMIT ?""",
+            (project_id, limit),
+        ).fetchall()
+    return [_as_dict(row) for row in rows]
+
+
+def get_project_asset_record(project_id, asset_id):
+    with _connection() as conn:
+        row = _execute(
+            conn,
+            "SELECT * FROM project_assets WHERE project_id = ? AND asset_id = ?",
+            (project_id, asset_id),
+        ).fetchone()
+    return _as_dict(row)
+
+
+def count_project_assets(project_id):
+    with _connection() as conn:
+        row = _execute(
+            conn, "SELECT COUNT(*) AS total FROM project_assets WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+    return int(row["total"])
+
+
+def delete_project_asset_record(project_id, asset_id):
+    with _connection() as conn:
+        cursor = _execute(
+            conn, "DELETE FROM project_assets WHERE project_id = ? AND asset_id = ?",
+            (project_id, asset_id),
+        )
+        if cursor.rowcount != 1:
+            raise ProjectNotFoundError("Project audio asset was not found.")
     return True
