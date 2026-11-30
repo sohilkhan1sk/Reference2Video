@@ -890,7 +890,8 @@ def _project_asset_is_referenced(project_id, asset_id):
     try:
         project = parse_project_payload(record["payload_json"], project_id)
     except ProjectPayloadError:
-        return False
+        # Fail closed: do not delete an asset if its owning project cannot be parsed.
+        return True
     return any(reference_id == asset_id for _kind, reference_id in _project_audio_asset_references(project))
 
 
