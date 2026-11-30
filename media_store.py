@@ -119,7 +119,7 @@ def _bucket_and_key(storage_uri):
         if (
             len(parts) != 4 or parts[0] != "projects" or parts[2] != "assets"
             or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", parts[1])
-            or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}\\.(mp3|wav|m4a|aac|ogg|flac|opus|aiff)", parts[3], re.I)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}\.(mp3|wav|m4a|aac|ogg|flac|opus|aiff)", parts[3], re.I)
         ):
             raise ValueError("The stored project-asset reference is invalid.")
     return values["S3_BUCKET"], key
