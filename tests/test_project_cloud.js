@@ -127,7 +127,7 @@ test("lists, downloads and deletes project audio assets with owner authorization
 test("rejects malformed project and asset IDs before upload or download", async () => {
   let called = false;
   const client = createClient({ getToken: () => "owner-secret", fetch: async () => { called = true; return response(200, {}); } });
-  await assert.rejects(client.listAssets("../bad"), /valid cloud project/i);
-  await assert.rejects(client.downloadAsset("project-1", "../asset"), /valid cloud audio asset/i);
+  assert.throws(() => client.listAssets("../bad"), /valid cloud project/i);
+  assert.throws(() => client.downloadAsset("project-1", "../asset"), /valid cloud audio asset/i);
   assert.equal(called, false);
 });
