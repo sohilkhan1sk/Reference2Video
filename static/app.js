@@ -1032,7 +1032,17 @@ async function createAssembly(options){
  const voiceover=document.getElementById('voiceoverFile')?.files?.[0]||null;
  const music=document.getElementById('musicFile')?.files?.[0]||null;
  const missingSavedAssets=missingRestoredAudioAssets();
- if(missingSavedAssets.length){if(status)status.textContent='Re-select these saved audio files before assembly: '+missingSavedAssets.join(', ')+'. Project files store names and settings, not private media bytes.';return false;}
+ if(missingSavedAssets.length){if(status)status.textContent='Restore or re-select these saved audio files before assembly: '+missingSavedAssets.join(', ')+'. Cloud audio assets are downloaded into the editor when you open the cloud project.';return false;}
+ const unresolvedAssetInputs=[];
+ for(const id of ['voiceoverFile','musicFile']){
+  const input=document.getElementById(id);
+  if(input?.dataset.cloudAssetId&&!input.files?.length)unresolvedAssetInputs.push(input.dataset.savedFileName||id);
+ }
+ document.querySelectorAll('.sfx-cue').forEach(row=>{
+  const input=row.querySelector('[data-sfx-file]');
+  if(input?.dataset.cloudAssetId&&!input.files?.length)unresolvedAssetInputs.push(input.dataset.savedFileName||('SFX '+(Number(row.dataset.sfxId)+1)));
+ });
+ if(unresolvedAssetInputs.length){if(status)status.textContent='Cloud audio could not be restored: '+unresolvedAssetInputs.join(', ')+'. Click Restore cloud audio or reselect the files.';return false;}
  const soundEffects=[];
  for(const row of document.querySelectorAll('.sfx-cue')){
   const file=row.querySelector('[data-sfx-file]')?.files?.[0]||null;
@@ -1517,11 +1527,11 @@ function missingRestoredAudioAssets(){
  const missing=[];
  [['voiceoverFile','Voiceover'],['musicFile','Background music']].forEach(([id,label])=>{
   const input=document.getElementById(id);
-  if(input?.dataset.savedFileName&&!input.files?.length&&!input.dataset.cloudAssetId)missing.push(label+' ('+input.dataset.savedFileName+')');
+  if(input?.dataset.savedFileName&&!input.files?.length)missing.push(label+' ('+input.dataset.savedFileName+')');
  });
  document.querySelectorAll('.sfx-cue').forEach(row=>{
   const input=row.querySelector('[data-sfx-file]');
-  if(input?.dataset.savedFileName&&!input.files?.length&&!input.dataset.cloudAssetId)missing.push('SFX '+(Number(row.dataset.sfxId)+1)+' ('+input.dataset.savedFileName+')');
+  if(input?.dataset.savedFileName&&!input.files?.length)missing.push('SFX '+(Number(row.dataset.sfxId)+1)+' ('+input.dataset.savedFileName+')');
  });
  return missing;
 }
@@ -1875,14 +1885,17 @@ async function openCloudProjectNow(){
  }catch(_){
   localCopySaved=false;
  }
- const extra=Array.isArray(notes)?notes.join(' '):'';
+ const remainingAudio=missingRestoredAudioAssets();
+ const extraNotes=(Array.isArray(notes)?notes:[]).filter(note=>!note.startsWith('Re-select audio files:'));
+ if(remainingAudio.length)extraNotes.push('Audio files still unavailable: '+remainingAudio.join(', ')+'. Retry Restore cloud audio or reselect the originals.');
+ const extra=extraNotes.join(' ');
  cloudProjectStatus('Opened "'+remote.project.name+'" from the private cloud library at revision '+remote.revision+'. '+(localCopySaved?'A local working copy was saved. ':'Local browser backup failed. ')+extra+' Audio assets are restored from private storage when available; the original reference video still needs to be reselected for another analysis. Generated clips reconnect by job ID when history is loaded.');
  updateCloudProjectControls();
 }
 async function deleteCloudProjectNow(){
  const id=document.getElementById('cloudProjects')?.value;
  if(!id)throw new Error('Choose a cloud project first.');
- if(!window.confirm('Delete this project from the private server library? This does not delete generated clips, exports, or your browser-local copy.'))return;
+ if(!window.confirm('Delete this project from the private server library? Delete its private audio assets separately first. Generated clips, exports and your browser-local copy are not deleted.'))return;
  const remote=await cloudProjectClient().getProject(id);
  await cloudProjectClient().deleteProject(id,remote.revision);
  cloudProjectRevisionById.delete(id);
