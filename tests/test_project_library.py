@@ -84,6 +84,12 @@ class ProjectPayloadTests(unittest.TestCase):
         self.assertFalse(is_valid_project_id("../r2v"))
         self.assertFalse(is_valid_project_id("x" * 101))
 
+    def test_rejects_malformed_cloud_audio_asset_references(self):
+        project = sample_project()
+        project["state"]["audio"]["voiceover"]["asset_id"] = "../private"
+        with self.assertRaises(ProjectPayloadError):
+            normalize_project_payload(project, "r2v-test-1")
+
 
 class ProjectRecordStoreTests(unittest.TestCase):
     def setUp(self):
@@ -98,6 +104,25 @@ class ProjectRecordStoreTests(unittest.TestCase):
         self.path_patch.stop()
         self.backend_patch.stop()
         self.tempdir.cleanup()
+
+    def test_project_audio_assets_are_separate_and_block_project_delete_until_removed(self):
+        job_store.save_project_record("r2v-assets", "Assets", "{}", 0)
+        asset = job_store.save_project_asset_record(
+            "asset-123", "r2v-assets", "voiceover", "main",
+            "voice.wav", "audio/wav", 128, "s3://bucket/prefix/projects/r2v-assets/assets/asset-123.wav"
+        )
+        self.assertEqual(asset["asset_id"], "asset-123")
+        self.assertEqual(job_store.count_project_assets("r2v-assets"), 1)
+        self.assertEqual(len(job_store.list_project_asset_records("r2v-assets")), 1)
+        self.assertEqual(
+            job_store.get_project_asset_record("r2v-assets", "asset-123")["kind"],
+            "voiceover",
+        )
+        with self.assertRaises(job_store.ProjectHasAssetsError):
+            job_store.delete_project_record("r2v-assets", 1)
+        self.assertTrue(job_store.delete_project_asset_record("r2v-assets", "asset-123"))
+        self.assertEqual(job_store.count_project_assets("r2v-assets"), 0)
+        self.assertTrue(job_store.delete_project_record("r2v-assets", 1))
 
     def test_create_update_conflict_list_and_delete(self):
         first = job_store.save_project_record("r2v-test-1", "Test", '{"schema_version":1}', 0)
