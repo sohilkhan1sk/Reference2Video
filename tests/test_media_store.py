@@ -153,9 +153,6 @@ class MediaStoreTests(unittest.TestCase):
             self.assertEqual(media_store.media_storage_backend(), "local")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
     def test_upload_read_and_delete_private_project_audio_asset(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -177,3 +174,7 @@ if __name__ == "__main__":
             media_store.read_project_asset_bytes(
                 "s3://private-r2-bucket/reference2video/clips/job-123.mp4"
             )
+
+if __name__ == "__main__":
+    unittest.main()
+
