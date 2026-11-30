@@ -42,12 +42,13 @@ function sampleProject(overrides = {}) {
       audio: {
         voiceover: {
           file_name: "narration.wav",
+          asset_id: "asset-voice-1",
           gain: 1.25,
           processing: { trim_start_seconds: 0.2, trim_end_seconds: 10, fade_in_seconds: 0.5 }
         },
-        music: { file_name: "music.mp3", gain: 0.18 },
+        music: { file_name: "music.mp3", asset_id: "asset-music-1", gain: 0.18 },
         sfx: [{
-          id: 2, file_name: "impact.wav", start_seconds: 3.2, gain: 0.8,
+          id: 2, file_name: "impact.wav", asset_id: "asset-sfx-1", start_seconds: 3.2, gain: 0.8,
           processing: { trim_start_seconds: 0.1, fade_out_seconds: 0.3 }
         }]
       },
@@ -68,8 +69,11 @@ test("normalizes and round-trips storyboard, clips, trims, audio settings and su
   assert.deepEqual(restored.state.assembly.queue, ["clip-a", "clip-b"]);
   assert.equal(restored.state.assembly.edits_by_id["clip-a"].transition_duration_seconds, 0.75);
   assert.equal(restored.state.audio.voiceover.file_name, "narration.wav");
+  assert.equal(restored.state.audio.voiceover.asset_id, "asset-voice-1");
+  assert.equal(restored.state.audio.music.asset_id, "asset-music-1");
   assert.equal(restored.state.audio.voiceover.gain, 1.25);
   assert.equal(restored.state.audio.sfx[0].file_name, "impact.wav");
+  assert.equal(restored.state.audio.sfx[0].asset_id, "asset-sfx-1");
   assert.equal(restored.state.subtitles.cues[0].source_label, "SCENE 01 · VOICE-OVER");
   assert.equal(restored.state.subtitles.enabled, true);
 });
@@ -99,6 +103,9 @@ test("portable imports receive a fresh ID and retain only media references, not 
   assert.notEqual(imported.project_id, original.project_id);
   assert.equal(imported.state.reference_file_name, "reference.mp4");
   assert.equal(imported.state.audio.voiceover.file_name, "narration.wav");
+  assert.equal(imported.state.audio.voiceover.asset_id, "");
+  assert.equal(imported.state.audio.music.asset_id, "");
+  assert.equal(imported.state.audio.sfx[0].asset_id, "");
   assert.equal(JSON.stringify(imported).includes("base64"), false);
 });
 
@@ -150,4 +157,11 @@ test("rejects invalid trim ranges and audio gains", () => {
   const invalidGain = sampleProject();
   invalidGain.state.audio.music.gain = 2.5;
   assert.throws(() => api.createProject(invalidGain), /Audio gain must be between/);
+});
+
+
+test("rejects malformed cloud audio asset references", () => {
+  const invalid = sampleProject();
+  invalid.state.audio.voiceover.asset_id = "../private";
+  assert.throws(() => api.createProject(invalid), /audio asset reference is invalid/i);
 });
