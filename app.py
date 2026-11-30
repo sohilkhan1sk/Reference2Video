@@ -20,7 +20,7 @@ from job_store import (
     list_project_records, get_project_record, save_project_record, delete_project_record,
     ProjectRevisionConflict, ProjectLimitExceeded, ProjectNotFoundError, ProjectHasAssetsError,
     save_project_asset_record, list_project_asset_records, get_project_asset_record,
-    count_project_assets, delete_project_asset_record,
+    delete_project_asset_record,
 )
 from media_store import (
     media_storage_configured, media_storage_backend, upload_video_file,
