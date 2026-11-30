@@ -210,9 +210,17 @@ def upload_project_asset_file(path, project_id, asset_id, extension, content_typ
     return f"s3://{values['S3_BUCKET']}/{key}"
 
 
+def _project_asset_bucket_and_key(storage_uri):
+    bucket, key = _bucket_and_key(storage_uri)
+    _values, _endpoint, _region, prefix = _settings()
+    if not key.startswith(f"{prefix}/projects/"):
+        raise ValueError("The storage reference is not a project audio asset.")
+    return bucket, key
+
+
 def read_project_asset_bytes(storage_uri, max_bytes=20 * 1024 * 1024):
     """Read a small private audio object for an owner-authenticated browser restore."""
-    bucket, key = _bucket_and_key(storage_uri)
+    bucket, key = _project_asset_bucket_and_key(storage_uri)
     response = _client().get_object(Bucket=bucket, Key=key)
     body = response.get("Body")
     try:
