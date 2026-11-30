@@ -1979,6 +1979,18 @@ document.getElementById('deleteCloudAudioAssetBtn')?.addEventListener('click',as
   input.dataset.savedFileName=input.files?.[0]?.name||'';
  });
 });
+function clearAudioTrack(inputId,labelId){
+ const input=document.getElementById(inputId),label=document.getElementById(labelId);
+ if(!input)return;
+ input.value='';
+ input.dataset.savedFileName='';
+ input.dataset.cloudAssetId='';
+ if(label)label.textContent='No file selected · optional';
+ input.dispatchEvent(new Event('change',{bubbles:true}));
+ renderAudioTimeline();
+}
+document.getElementById('clearVoiceoverBtn')?.addEventListener('click',()=>clearAudioTrack('voiceoverFile','voiceoverFileName'));
+document.getElementById('clearMusicBtn')?.addEventListener('click',()=>clearAudioTrack('musicFile','musicFileName'));
 document.getElementById('cloudAudioAssets')?.addEventListener('change',updateCloudProjectControls);
 if(typeof MutationObserver!=='undefined'){
  const cloudEditorObserver=new MutationObserver(()=>updateCloudProjectControls());
