@@ -1029,40 +1029,48 @@ async function createAssembly(options){
  if(!token){if(status)status.textContent='Enter the owner access token configured privately in Render first.';return false;}
  if(!assemblyQueue.length){if(status)status.textContent='Add at least one completed clip to the assembly queue.';return false;}
  const aspect=settings.aspect||document.getElementById('assemblyAspect')?.value||'16:9';
- const voiceover=document.getElementById('voiceoverFile')?.files?.[0]||null;
- const music=document.getElementById('musicFile')?.files?.[0]||null;
+ const voiceoverInput=document.getElementById('voiceoverFile');
+ const musicInput=document.getElementById('musicFile');
+ const voiceover=voiceoverInput?.files?.[0]||null;
+ const music=musicInput?.files?.[0]||null;
+ const voiceoverAssetId=String(voiceoverInput?.dataset.cloudAssetId||'');
+ const musicAssetId=String(musicInput?.dataset.cloudAssetId||'');
  const missingSavedAssets=missingRestoredAudioAssets();
- if(missingSavedAssets.length){if(status)status.textContent='Restore or re-select these saved audio files before assembly: '+missingSavedAssets.join(', ')+'. Cloud audio assets are downloaded into the editor when you open the cloud project.';return false;}
- const unresolvedAssetInputs=[];
- for(const id of ['voiceoverFile','musicFile']){
-  const input=document.getElementById(id);
-  if(input?.dataset.cloudAssetId&&!input.files?.length)unresolvedAssetInputs.push(input.dataset.savedFileName||id);
+ if(missingSavedAssets.length){
+  if(status)status.textContent='These saved local audio files are not in private cloud storage: '+missingSavedAssets.join(', ')+'. Reselect them or upload them to the cloud project first.';
+  return false;
  }
- document.querySelectorAll('.sfx-cue').forEach(row=>{
-  const input=row.querySelector('[data-sfx-file]');
-  if(input?.dataset.cloudAssetId&&!input.files?.length)unresolvedAssetInputs.push(input.dataset.savedFileName||('SFX '+(Number(row.dataset.sfxId)+1)));
- });
- if(unresolvedAssetInputs.length){if(status)status.textContent='Cloud audio could not be restored: '+unresolvedAssetInputs.join(', ')+'. Click Restore cloud audio or reselect the files.';return false;}
+ const cloudAudioAssets={};
+ if(voiceoverAssetId)cloudAudioAssets.voiceover=voiceoverAssetId;
+ if(musicAssetId)cloudAudioAssets.music=musicAssetId;
  const soundEffects=[];
  for(const row of document.querySelectorAll('.sfx-cue')){
-  const file=row.querySelector('[data-sfx-file]')?.files?.[0]||null;
-  if(!file)continue;
-  if(file.size>10*1024*1024){if(status)status.textContent='Each SFX cue must be 10 MB or smaller.';return false;}
+  const input=row.querySelector('[data-sfx-file]');
+  const file=input?.files?.[0]||null;
+  const cloudAssetId=String(input?.dataset.cloudAssetId||'');
+  if(!file&&!cloudAssetId)continue;
+  if(file&&!cloudAssetId&&file.size>10*1024*1024){if(status)status.textContent='Each SFX cue must be 10 MB or smaller.';return false;}
   const start=Number(row.querySelector('[data-sfx-start]')?.value||0);
   const gain=Number(row.querySelector('[data-sfx-gain]')?.value||100)/100;
   if(!Number.isFinite(start)||start<0||start>900){if(status)status.textContent='SFX start times must be between 0 and 900 seconds.';return false;}
   if(!Number.isFinite(gain)||gain<0||gain>2){if(status)status.textContent='SFX levels must be between 0% and 200%.';return false;}
   const processing=readAudioProcessing(name=>row.querySelector('[data-sfx-'+name.replaceAll('_','-')+']')?.value,'Sound-effect cue');
   if(processing.error){if(status)status.textContent=processing.error;return false;}
-  soundEffects.push({field_name:'sfx_'+row.dataset.sfxId,start_seconds:start,gain,...processing.options});
+  const fieldName='sfx_'+row.dataset.sfxId;
+  soundEffects.push({field_name:fieldName,start_seconds:start,gain,...processing.options});
+  if(cloudAssetId)cloudAudioAssets[fieldName]=cloudAssetId;
  }
  if(soundEffects.length>6){if(status)status.textContent='Use no more than six timed SFX cues.';return false;}
- for(const file of [voiceover,music]){
-  if(file&&file.size>20*1024*1024){if(status)status.textContent='Voiceover and music files must be 20 MB or smaller.';return false;}
+ for(const [file,assetId] of [[voiceover,voiceoverAssetId],[music,musicAssetId]]){
+  if(file&&!assetId&&file.size>20*1024*1024){if(status)status.textContent='Voiceover and music files must be 20 MB or smaller.';return false;}
  }
- const sfxFiles=Array.from(document.querySelectorAll('.sfx-cue [data-sfx-file]')).map(input=>input.files?.[0]||null);
- const totalBytes=[voiceover,music,...sfxFiles].filter(Boolean).reduce((sum,file)=>sum+file.size,0);
- if(totalBytes>48*1024*1024){if(status)status.textContent='Keep all audio uploads together under 48 MB (the server request limit is 50 MB).';return false;}
+ const sfxFiles=Array.from(document.querySelectorAll('.sfx-cue [data-sfx-file]')).map(input=>input.dataset.cloudAssetId?null:(input.files?.[0]||null));
+ const totalBytes=[voiceoverAssetId?null:voiceover,musicAssetId?null:music,...sfxFiles].filter(Boolean).reduce((sum,file)=>sum+file.size,0);
+ if(totalBytes>48*1024*1024){if(status)status.textContent='Keep all local audio uploads together under 48 MB (the server request limit is 50 MB). Linked cloud assets are downloaded server-side.';return false;}
+ if(Object.keys(cloudAudioAssets).length&&!activeProjectId){
+  if(status)status.textContent='Open the cloud project that owns these audio assets before assembling.';
+  return false;
+ }
  const voiceoverGain=Number(document.getElementById('voiceoverGain')?.value||100)/100;
  const musicGain=Number(document.getElementById('musicGain')?.value||18)/100;
  const fieldSuffix={trim_start:'TrimStart',trim_end:'TrimEnd',fade_in:'FadeIn',fade_out_start:'FadeOutStart',fade_out:'FadeOut'};
@@ -1070,7 +1078,7 @@ async function createAssembly(options){
  const musicProcessing=readAudioProcessing(name=>document.getElementById('music'+fieldSuffix[name])?.value,'Music');
  if(voiceoverProcessing.error){if(status)status.textContent=voiceoverProcessing.error;return false;}
  if(musicProcessing.error){if(status)status.textContent=musicProcessing.error;return false;}
- const tracks=[voiceover?'voiceover':null,music?'background music':null,soundEffects.length?(soundEffects.length+' timed SFX cue(s)'):null].filter(Boolean);
+ const tracks=[(voiceover||voiceoverAssetId)?'voiceover':null,(music||musicAssetId)?'background music':null,soundEffects.length?(soundEffects.length+' timed SFX cue(s)'):null].filter(Boolean);
  const sceneEdits=collectSceneEdits();
  const scenePlan=window.Reference2VideoVideoPreview.buildVideoSequencePlan(
   assemblyQueue.map(id=>recentJobsById[id]),assemblyEditsById
@@ -1082,10 +1090,10 @@ async function createAssembly(options){
  if(subtitles)tracks.push(subtitles.captions.length+' subtitle cue(s)');
  const trackSummary=tracks.length?tracks.join(' + '):'silent audio';
  const crossfadeSummary=scenePlan.transitionCount?(' with '+scenePlan.transitionCount+' crossfade(s)'):' with hard cuts';
- if(settings.confirm!==false&&!window.confirm('Assemble '+assemblyQueue.length+' clips as a '+aspect+' MP4'+crossfadeSummary+'?\n\nTrimmed timeline: '+scenePlan.durationSeconds.toFixed(2)+' seconds.\nTracks: '+trackSummary+'.\n\nFFmpeg uses the server and does not call a paid AI provider.'))return false;
+ if(settings.confirm!==false&&!window.confirm('Assemble '+assemblyQueue.length+' clips as a '+aspect+' MP4'+crossfadeSummary+'?\n\nTrimmed timeline: '+scenePlan.durationSeconds.toFixed(2)+' seconds.\nTracks: '+trackSummary+'.\n\nLinked cloud audio is read directly by the server. FFmpeg does not call a paid AI provider.'))return false;
  button.disabled=true;
  output.innerHTML='<div class="generation-status"><span class="spinner"></span><span>Starting FFmpeg assembly…</span></div>';
- if(status)status.textContent='Preparing '+trackSummary+'. No paid video-generation request is sent.';
+ if(status)status.textContent='Preparing '+trackSummary+'. The server reads linked cloud audio directly; no paid video-generation request is sent.';
  try{
   const form=new FormData();
   form.append('job_ids',JSON.stringify(assemblyQueue.slice()));
@@ -1098,12 +1106,17 @@ async function createAssembly(options){
   }
   form.append('sound_effects',JSON.stringify(soundEffects));
   if(subtitles)form.append('subtitles',JSON.stringify(subtitles));
-  if(voiceover)form.append('voiceover',voiceover);
-  if(music)form.append('music',music);
+  if(Object.keys(cloudAudioAssets).length){
+   form.append('project_id',activeProjectId);
+   form.append('cloud_audio_assets',JSON.stringify(cloudAudioAssets));
+  }
+  if(voiceover&&!voiceoverAssetId)form.append('voiceover',voiceover);
+  if(music&&!musicAssetId)form.append('music',music);
   for(const cue of soundEffects){
    const row=Array.from(document.querySelectorAll('.sfx-cue')).find(item=>String(item.dataset.sfxId)===cue.field_name.slice(4));
-   const file=row?.querySelector('[data-sfx-file]')?.files?.[0];
-   if(file)form.append(cue.field_name,file);
+   const input=row?.querySelector('[data-sfx-file]');
+   const file=input?.files?.[0];
+   if(file&&!input.dataset.cloudAssetId)form.append(cue.field_name,file);
   }
   const response=await fetch('/api/assemble',{method:'POST',headers:{'X-Owner-Token':token},body:form});
   const data=await readJsonResponse(response,'MP4 assembly');
@@ -1439,7 +1452,7 @@ function restoreAudioFile(inputId,labelId,fileName,assetId){
  input.dataset.savedFileName=String(fileName||'');
  input.dataset.cloudAssetId=String(assetId||'');
  if(label)label.textContent=assetId
-  ?'Private cloud audio · restoring '+fileName
+  ?'Private cloud audio · ready for server assembly; restore for browser preview'
   :(fileName?'Re-select file after opening: '+fileName:'No file selected · optional');
 }
 function restoreProjectState(project){
@@ -1524,18 +1537,17 @@ function restoreProjectState(project){
  return notes;
 }
 function missingRestoredAudioAssets(){
- const missing=[];
- [['voiceoverFile','Voiceover'],['musicFile','Background music']].forEach(([id,label])=>{
-  const input=document.getElementById(id);
-  if(input?.dataset.savedFileName&&!input.files?.length)missing.push(label+' ('+input.dataset.savedFileName+')');
- });
- document.querySelectorAll('.sfx-cue').forEach(row=>{
-  const input=row.querySelector('[data-sfx-file]');
-  if(input?.dataset.savedFileName&&!input.files?.length)missing.push('SFX '+(Number(row.dataset.sfxId)+1)+' ('+input.dataset.savedFileName+')');
- });
- return missing;
+  const missing=[];
+  [['voiceoverFile','Voiceover'],['musicFile','Background music']].forEach(([id,label])=>{
+   const input=document.getElementById(id);
+   if(input?.dataset.savedFileName&&!input.dataset.cloudAssetId&&!input.files?.length)missing.push(label+' ('+input.dataset.savedFileName+')');
+  });
+  document.querySelectorAll('.sfx-cue').forEach(row=>{
+   const input=row.querySelector('[data-sfx-file]');
+   if(input?.dataset.savedFileName&&!input.dataset.cloudAssetId&&!input.files?.length)missing.push('SFX '+(Number(row.dataset.sfxId)+1)+' ('+input.dataset.savedFileName+')');
+  });
+  return missing;
 }
-
 function saveProjectSnapshot(){
  const project=makeCurrentProject();
  const saved=projectManagerApi().saveProject(window.localStorage,project);
@@ -1875,9 +1887,8 @@ async function openCloudProjectNow(){
   ?projectAutosaveController.withSuspended(()=>restoreProjectState(remote.project))
   :restoreProjectState(remote.project);
  cloudProjectRevisionById.set(id,remote.revision);
- const assetFailures=await restoreCloudProjectAudio(remote.project);
  await refreshCloudAudioAssetOptions(id);
- if(assetFailures.length)cloudAudioAssetStatus('Some cloud audio assets could not be restored: '+assetFailures.join(' | '),true);
+ cloudAudioAssetStatus('Linked audio stays in private storage. FFmpeg can read it directly; use Restore for browser preview only when you need local waveforms or synchronized browser playback.',false);
  let localCopySaved=true;
  try{
   saveProjectSnapshot();
@@ -1887,9 +1898,9 @@ async function openCloudProjectNow(){
  }
  const remainingAudio=missingRestoredAudioAssets();
  const extraNotes=(Array.isArray(notes)?notes:[]).filter(note=>!note.startsWith('Re-select audio files:'));
- if(remainingAudio.length)extraNotes.push('Audio files still unavailable: '+remainingAudio.join(', ')+'. Retry Restore cloud audio or reselect the originals.');
+ if(remainingAudio.length)extraNotes.push('Local-only audio files still need to be reselected or uploaded to private cloud storage: '+remainingAudio.join(', ')+'.');
  const extra=extraNotes.join(' ');
- cloudProjectStatus('Opened "'+remote.project.name+'" from the private cloud library at revision '+remote.revision+'. '+(localCopySaved?'A local working copy was saved. ':'Local browser backup failed. ')+extra+' Audio assets are restored from private storage when available; the original reference video still needs to be reselected for another analysis. Generated clips reconnect by job ID when history is loaded.');
+ cloudProjectStatus('Opened "'+remote.project.name+'" from the private cloud library at revision '+remote.revision+'. '+(localCopySaved?'A local working copy was saved. ':'Local browser backup failed. ')+extra+' Linked cloud audio remains in private storage and is read directly by FFmpeg; the original reference video still needs to be reselected for another analysis. Generated clips reconnect by job ID when history is loaded.');
  updateCloudProjectControls();
 }
 async function deleteCloudProjectNow(){
