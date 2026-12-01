@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -173,6 +174,87 @@ class ProjectAudioAssetApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("asset reference", response.get_json()["error"].lower())
 
+
+    def test_assembly_uses_saved_project_cloud_audio_without_browser_upload(self):
+        uploaded = self.upload_voiceover()
+        self.assertEqual(uploaded.status_code, 201)
+        asset_id = uploaded.get_json()["asset"]["asset_id"]
+        project = sample_project(self.project_id)
+        project["state"]["audio"]["voiceover"]["asset_id"] = asset_id
+        job_store.save_project_record(
+            self.project_id, project["name"],
+            serialize_project_payload(project, self.project_id), 1
+        )
+
+        source_job_id = "a" * 32
+        source_job = {
+            "status": "COMPLETED",
+            "duration": 5,
+            "actual_duration_seconds": 5,
+            "video_url": "s3://private-bucket/reference2video/clips/" + source_job_id + ".mp4",
+        }
+        captured = {}
+
+        class CapturingThread:
+            def __init__(self, target, args=(), daemon=False):
+                captured["args"] = args
+                captured["target"] = target
+
+            def start(self):
+                captured["started"] = True
+
+        with tempfile.TemporaryDirectory() as folder:
+            generated = Path(folder) / "generated"
+            with patch.object(app_module, "GENERATED_DIR", generated), \
+                 patch.object(app_module, "get_video_job_record", return_value=source_job), \
+                 patch.object(app_module, "object_exists", return_value=True), \
+                 patch.object(app_module, "media_storage_configured", return_value=True), \
+                 patch.object(app_module.threading, "Thread", CapturingThread):
+                response = self.client.post(
+                    "/api/assemble",
+                    headers=self.headers,
+                    data={
+                        "project_id": self.project_id,
+                        "cloud_audio_assets": json.dumps({"voiceover": asset_id}),
+                        "job_ids": json.dumps([source_job_id]),
+                        "scene_edits": json.dumps([{
+                            "trim_start_seconds": 0,
+                            "trim_end_seconds": 0,
+                            "transition_after": "cut",
+                            "transition_duration_seconds": 0.5,
+                        }]),
+                        "aspect_ratio": "16:9",
+                        "sound_effects": "[]",
+                    },
+                    content_type="multipart/form-data",
+                )
+
+        self.assertEqual(response.status_code, 202, response.get_json())
+        payload = response.get_json()
+        self.assertTrue(payload["has_voiceover"])
+        self.assertEqual(payload["cloud_audio_assets_used"], 1)
+        self.assertTrue(captured.get("started"))
+        self.assertIsNone(captured["args"][3])
+        self.assertEqual(captured["args"][-1]["voiceover"]["asset_id"], asset_id)
+
+    def test_assembly_rejects_cloud_asset_not_linked_to_saved_project(self):
+        uploaded = self.upload_voiceover()
+        self.assertEqual(uploaded.status_code, 201)
+        asset_id = uploaded.get_json()["asset"]["asset_id"]
+        response = self.client.post(
+            "/api/assemble",
+            headers=self.headers,
+            data={
+                "project_id": self.project_id,
+                "cloud_audio_assets": json.dumps({"voiceover": asset_id}),
+                "job_ids": json.dumps(["a" * 32]),
+                "aspect_ratio": "16:9",
+                "sound_effects": "[]",
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("saved cloud project", response.get_json()["error"].lower())
 
 if __name__ == "__main__":
     unittest.main()
