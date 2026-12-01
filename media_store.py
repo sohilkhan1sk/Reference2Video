@@ -238,6 +238,38 @@ def read_project_asset_bytes(storage_uri, max_bytes=20 * 1024 * 1024):
             body.close()
 
 
+def download_project_asset_file(storage_uri, destination, max_bytes=20 * 1024 * 1024):
+    """Stream one private project audio object to a server-side assembly workspace."""
+    bucket, key = _project_asset_bucket_and_key(storage_uri)
+    response = _client().get_object(Bucket=bucket, Key=key)
+    body = response.get("Body")
+    target = Path(destination)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        content_length = int(response.get("ContentLength") or 0)
+        if content_length > max_bytes:
+            raise ValueError("Stored project audio asset exceeds the allowed size.")
+        total = 0
+        with target.open("wb") as stream:
+            while True:
+                chunk = body.read(min(1024 * 1024, max_bytes + 1 - total))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError("Stored project audio asset exceeds the allowed size.")
+                stream.write(chunk)
+        if total <= 0:
+            raise RuntimeError("Object storage returned an empty project audio asset.")
+        return target
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        if body and hasattr(body, "close"):
+            body.close()
+
+
 def delete_project_asset_object(storage_uri):
     """Delete one project audio object; metadata deletion is handled by job_store."""
     bucket, key = _bucket_and_key(storage_uri)

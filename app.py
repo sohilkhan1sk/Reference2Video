@@ -25,7 +25,8 @@ from job_store import (
 from media_store import (
     media_storage_configured, media_storage_backend, upload_video_file,
     upload_assembly_file, download_video_file, object_exists, presigned_video_url,
-    upload_project_asset_file, read_project_asset_bytes, delete_project_asset_object,
+    upload_project_asset_file, read_project_asset_bytes, download_project_asset_file,
+    delete_project_asset_object,
 )
 
 load_dotenv()
@@ -393,7 +394,7 @@ def run_assembly_job(assembly_id, source_job_ids, aspect_ratio,
                     voiceover_path=None, music_path=None,
                     voiceover_gain=1.0, music_gain=0.18,
                     sound_effects=None, audio_options=None, scene_edits=None,
-                    subtitle_path=None, subtitle_style=None):
+                    subtitle_path=None, subtitle_style=None, cloud_audio_assets=None):
     work_dir = GENERATED_DIR / "assembly_work" / assembly_id
     output_path = ASSEMBLY_DIR / f"{assembly_id}.mp4"
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -427,6 +428,38 @@ def run_assembly_job(assembly_id, source_job_ids, aspect_ratio,
                 assembly_id,
                 message=f"Collected scene clip {index} of {len(source_job_ids)}…"
             )
+
+        cloud_paths = {}
+        for field_name, asset in (cloud_audio_assets or {}).items():
+            extension = Path(asset.get("file_name") or "").suffix.lower()
+            if extension not in ALLOWED_AUDIO_EXTENSIONS:
+                raise RuntimeError("A stored cloud audio asset has an unsupported file extension.")
+            max_bytes = MAX_SFX_FILE_BYTES if asset.get("kind") == "sfx" else MAX_AUDIO_FILE_BYTES
+            destination = work_dir / (field_name + extension)
+            update_assembly_job(
+                assembly_id, message="Downloading private cloud audio " + field_name + " for FFmpeg…"
+            )
+            download_project_asset_file(
+                asset["storage_uri"], destination, max_bytes=max_bytes
+            )
+            cloud_paths[field_name] = destination
+
+        if "voiceover" in cloud_paths:
+            voiceover_path = str(cloud_paths["voiceover"])
+        if "music" in cloud_paths:
+            music_path = str(cloud_paths["music"])
+
+        resolved_sound_effects = []
+        for cue in sound_effects or []:
+            item = dict(cue)
+            cloud_field = item.pop("cloud_asset_field", None)
+            item.pop("field_name", None)
+            if cloud_field:
+                if cloud_field not in cloud_paths:
+                    raise RuntimeError("A linked cloud SFX asset was not downloaded for this assembly.")
+                item["path"] = str(cloud_paths[cloud_field])
+            resolved_sound_effects.append(item)
+        sound_effects = resolved_sound_effects
 
         update_assembly_job(
             assembly_id, message="Normalizing clips to the selected 720p canvas…"
@@ -883,6 +916,93 @@ def _project_audio_asset_references(project):
     return references
 
 
+def _parse_cloud_audio_asset_map(raw_value):
+    if raw_value in (None, ""):
+        return {}
+    try:
+        mapping = json.loads(raw_value) if isinstance(raw_value, str) else raw_value
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("Cloud audio asset references are not valid JSON.") from exc
+    if not isinstance(mapping, dict) or len(mapping) > 8:
+        raise ValueError("Cloud audio asset references must be a small JSON object.")
+    result = {}
+    for field_name, asset_id in mapping.items():
+        if not isinstance(field_name, str) or not (
+            field_name in {"voiceover", "music"}
+            or (field_name.startswith("sfx_") and field_name[4:] in {str(i) for i in range(MAX_SFX_CUES)})
+        ):
+            raise ValueError("A cloud audio asset uses an invalid track name.")
+        if not is_valid_project_id(asset_id):
+            raise ValueError("A cloud audio asset ID is invalid.")
+        result[field_name] = asset_id
+    if len(set(result.values())) != len(result):
+        raise ValueError("A cloud audio asset cannot be assigned to more than one track.")
+    return result
+
+
+def _resolve_cloud_audio_assets(project_id, raw_value, sound_effect_specs):
+    mapping = _parse_cloud_audio_asset_map(raw_value)
+    if not mapping:
+        return {}
+    if not is_valid_project_id(project_id):
+        raise ValueError("Open the owning cloud project before using its stored audio assets.")
+    project_record = get_project_record(project_id)
+    if not project_record:
+        raise ValueError("The cloud project for these audio assets was not found. Reopen the project and try again.")
+    project = parse_project_payload(project_record["payload_json"], project_id)
+    audio = (project.get("state") or {}).get("audio") or {}
+    expected = {}
+    for kind in ("voiceover", "music"):
+        asset_id = (audio.get(kind) or {}).get("asset_id")
+        if asset_id:
+            expected[kind] = (asset_id, kind, "main")
+    for cue in audio.get("sfx") or []:
+        asset_id = (cue or {}).get("asset_id")
+        if asset_id:
+            slot = str((cue or {}).get("id"))
+            expected["sfx_" + slot] = (asset_id, "sfx", slot)
+
+    requested_fields = set(mapping)
+    allowed_fields = {"voiceover", "music"} | {
+        spec["field_name"] for spec in sound_effect_specs
+    }
+    if not requested_fields.issubset(allowed_fields):
+        raise ValueError("A cloud SFX asset does not match a sound-effect cue in this export.")
+
+    if not media_storage_configured():
+        raise RuntimeError("Private S3-compatible storage is not configured; cloud audio cannot be assembled.")
+
+    resolved = {}
+    for field_name, asset_id in mapping.items():
+        expected_reference = expected.get(field_name)
+        if not expected_reference or expected_reference[0] != asset_id:
+            raise ValueError(
+                "The " + field_name + " asset is not linked to the saved cloud project. "
+                "Save/update the cloud project after linking audio, then retry assembly."
+            )
+        _expected_id, expected_kind, expected_slot = expected_reference
+        asset = get_project_asset_record(project_id, asset_id)
+        if not asset or asset.get("kind") != expected_kind or str(asset.get("slot")) != expected_slot:
+            raise ValueError("The " + field_name + " asset does not belong to the expected project audio slot.")
+        try:
+            if not object_exists(asset.get("storage_uri") or ""):
+                raise ValueError("The stored " + field_name + " audio file is missing from private object storage.")
+        except ValueError:
+            raise
+        except Exception as exc:
+            app.logger.exception("Could not verify cloud audio asset %s", asset_id)
+            raise RuntimeError("Private storage could not verify a cloud audio asset. Check bucket permissions.") from exc
+        resolved[field_name] = {
+            "asset_id": asset_id,
+            "storage_uri": asset["storage_uri"],
+            "file_name": asset["file_name"],
+            "kind": asset["kind"],
+            "slot": asset["slot"],
+            "size_bytes": asset["size_bytes"],
+        }
+    return resolved
+
+
 def _project_asset_is_referenced(project_id, asset_id):
     record = get_project_record(project_id)
     if not record:
@@ -1165,10 +1285,27 @@ def create_assembly():
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
 
+    project_id = str(data.get("project_id") or "").strip()
+    try:
+        cloud_audio_assets = _resolve_cloud_audio_assets(
+            project_id, data.get("cloud_audio_assets"), sound_effect_specs
+        )
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except RuntimeError as exc:
+        return jsonify(error=str(exc)), 503
+
     expected_sfx_fields = {item["field_name"] for item in sound_effect_specs}
     uploaded_sfx_fields = {key for key in request.files.keys() if key.startswith("sfx_")}
-    if uploaded_sfx_fields != expected_sfx_fields:
-        return jsonify(error="Each timed SFX cue must have exactly one matching audio file."), 400
+    cloud_sfx_fields = {key for key in cloud_audio_assets if key.startswith("sfx_")}
+    if uploaded_sfx_fields & cloud_sfx_fields:
+        return jsonify(error="Choose either a local upload or a stored cloud asset for each SFX cue, not both."), 400
+    if uploaded_sfx_fields | cloud_sfx_fields != expected_sfx_fields:
+        return jsonify(error="Each timed SFX cue must have exactly one local file or linked cloud asset."), 400
+    for field_name in ("voiceover", "music"):
+        uploaded = request.files.get(field_name)
+        if field_name in cloud_audio_assets and uploaded and uploaded.filename:
+            return jsonify(error="Choose either a local " + field_name + " upload or its linked cloud asset, not both."), 400
 
     source_durations = []
     for index, source_job_id in enumerate(source_job_ids, start=1):
@@ -1213,19 +1350,30 @@ def create_assembly():
     subtitle_path = None
     subtitle_style = subtitles["style"] if subtitles else None
     try:
-        voiceover_path = _save_optional_audio_upload("voiceover", work_dir, label="Voiceover")
-        music_path = _save_optional_audio_upload("music", work_dir, label="Background music")
+        voiceover_path = (
+            None if "voiceover" in cloud_audio_assets
+            else _save_optional_audio_upload("voiceover", work_dir, label="Voiceover")
+        )
+        music_path = (
+            None if "music" in cloud_audio_assets
+            else _save_optional_audio_upload("music", work_dir, label="Background music")
+        )
         sound_effects = []
         for cue_index, spec in enumerate(sound_effect_specs, start=1):
-            cue_path = _save_optional_audio_upload(
-                spec["field_name"], work_dir,
-                max_bytes=MAX_SFX_FILE_BYTES,
-                label=f"Sound-effect cue {cue_index}",
-            )
-            if not cue_path:
-                raise ValueError(f"Choose an audio file for sound-effect cue {cue_index}.")
+            cloud_field = spec["field_name"] if spec["field_name"] in cloud_audio_assets else None
+            cue_path = None
+            if not cloud_field:
+                cue_path = _save_optional_audio_upload(
+                    spec["field_name"], work_dir,
+                    max_bytes=MAX_SFX_FILE_BYTES,
+                    label=f"Sound-effect cue {cue_index}",
+                )
+                if not cue_path:
+                    raise ValueError(f"Choose an audio file for sound-effect cue {cue_index}.")
             sound_effects.append({
-                "path": str(cue_path),
+                "path": str(cue_path) if cue_path else None,
+                "field_name": spec["field_name"],
+                "cloud_asset_field": cloud_field,
                 "start_seconds": spec["start_seconds"],
                 "gain": spec["gain"],
                 "trim_start_seconds": spec["trim_start_seconds"],
@@ -1243,8 +1391,8 @@ def create_assembly():
         return jsonify(error=str(exc)), 400
 
     audio_metadata = {
-        "voiceover": bool(voiceover_path),
-        "music": bool(music_path),
+        "voiceover": bool(voiceover_path or "voiceover" in cloud_audio_assets),
+        "music": bool(music_path or "music" in cloud_audio_assets),
         "voiceover_gain": voiceover_gain,
         "music_gain": music_gain,
         "voiceover_processing": voiceover_options,
@@ -1290,6 +1438,7 @@ def create_assembly():
                 scene_edits,
                 subtitle_path,
                 subtitle_style,
+                cloud_audio_assets,
             ),
             daemon=True,
         )
@@ -1309,8 +1458,10 @@ def create_assembly():
     return jsonify(
         assembly_id=assembly_id, status="PROCESSING",
         aspect_ratio=aspect_ratio, source_count=len(source_job_ids),
-        has_voiceover=bool(voiceover_path), has_music=bool(music_path),
+        has_voiceover=bool(voiceover_path or "voiceover" in cloud_audio_assets),
+        has_music=bool(music_path or "music" in cloud_audio_assets),
         has_sound_effects=bool(sound_effects), sound_effect_count=len(sound_effects),
+        cloud_audio_assets_used=len(cloud_audio_assets),
         has_subtitles=bool(subtitles), subtitle_count=len(subtitles["captions"]) if subtitles else 0,
         crossfade_count=scene_summary["crossfade_count"],
         final_duration_seconds=scene_summary["final_duration_seconds"],

@@ -169,6 +169,30 @@ class MediaStoreTests(unittest.TestCase):
             self.assertTrue(media_store.delete_project_asset_object(uri))
             self.assertFalse(media_store.object_exists(uri))
 
+    def test_download_project_audio_asset_directly_to_assembly_workspace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "voice.wav"
+            source.write_bytes(b"private-audio-for-ffmpeg")
+            uri = media_store.upload_project_asset_file(
+                source, "project-123", "asset-456", ".wav", "audio/wav"
+            )
+            destination = Path(folder) / "assembly" / "voiceover.wav"
+            result = media_store.download_project_asset_file(uri, destination, max_bytes=1024)
+            self.assertEqual(result, destination)
+            self.assertEqual(destination.read_bytes(), b"private-audio-for-ffmpeg")
+
+    def test_direct_project_audio_download_enforces_size_and_removes_partial_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "voice.wav"
+            source.write_bytes(b"audio-too-large")
+            uri = media_store.upload_project_asset_file(
+                source, "project-123", "asset-456", ".wav", "audio/wav"
+            )
+            destination = Path(folder) / "assembly" / "voiceover.wav"
+            with self.assertRaises(ValueError):
+                media_store.download_project_asset_file(uri, destination, max_bytes=4)
+            self.assertFalse(destination.exists())
+
     def test_rejects_project_audio_object_outside_project_prefix(self):
         with self.assertRaises(ValueError):
             media_store.read_project_asset_bytes(
