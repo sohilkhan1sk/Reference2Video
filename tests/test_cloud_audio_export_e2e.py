@@ -23,8 +23,6 @@ except ImportError:  # Optional test dependency; CI installs requirements-test.t
     boto3 = None
     mock_aws = None
 
-os.environ.setdefault("VIDEO_GENERATION_ACCESS_TOKEN", "cloud-audio-e2e-owner-token")
-
 import app as app_module
 import job_store
 import media_store
@@ -241,21 +239,21 @@ class CloudAudioRealFfmpegExportTests(unittest.TestCase):
                 "/api/assemble",
                 headers=self.headers,
                 data={
-                "project_id": self.project_id,
-                "job_ids": json.dumps([self.source_job_id]),
-                "aspect_ratio": aspect_ratio,
-                "scene_edits": json.dumps([{
-                    "trim_start_seconds": 0,
-                    "trim_end_seconds": 0,
-                    "transition_after": "cut",
-                    "transition_duration_seconds": 0,
-                }]),
-                "cloud_audio_assets": json.dumps(self.cloud_asset_ids),
-                "sound_effects": json.dumps([{
-                    "field_name": "sfx_0",
-                    "start_seconds": 0.25,
-                    "gain": 0.35,
-                }]),
+                    "project_id": self.project_id,
+                    "job_ids": json.dumps([self.source_job_id]),
+                    "aspect_ratio": aspect_ratio,
+                    "scene_edits": json.dumps([{
+                        "trim_start_seconds": 0,
+                        "trim_end_seconds": 0,
+                        "transition_after": "cut",
+                        "transition_duration_seconds": 0,
+                    }]),
+                    "cloud_audio_assets": json.dumps(self.cloud_asset_ids),
+                    "sound_effects": json.dumps([{
+                        "field_name": "sfx_0",
+                        "start_seconds": 0.25,
+                        "gain": 0.35,
+                    }]),
                 },
                 content_type="multipart/form-data",
             )
