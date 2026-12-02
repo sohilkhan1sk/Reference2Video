@@ -240,6 +240,7 @@ The CI suite now exercises the complete server-side cloud-audio export path with
 - It starts an in-process Moto S3 service, creates a private test bucket, and uses the real `media_store.py` S3 adapter to upload the source clip and project audio assets.
 - It creates a saved project and completed scene-job record in a temporary SQLite database, then submits the normal owner-authenticated `POST /api/assemble` request with cloud asset IDs only.
 - The real background assembly worker downloads the clip and all three audio assets from the S3-compatible test bucket, runs the real FFmpeg normalize/concat/audio-mix pipeline, and uploads the resulting MP4 back to the private test bucket.
+- The audio mux is explicitly bounded to the final trimmed/crossfaded video duration, so looped music and padded audio filters cannot keep the export running indefinitely.
 - The test downloads each completed export, uses ffprobe to verify the expected 1280×720 and 720×1280 dimensions and an audio stream, and runs FFmpeg volume detection to reject a silent audio output.
 - It also checks that the worker removes its temporary cloud-audio workspace and local export after the durable upload succeeds.
 
