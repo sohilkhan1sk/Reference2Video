@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 try:
@@ -221,10 +222,25 @@ class CloudAudioRealFfmpegExportTests(unittest.TestCase):
         return record
 
     def _export_and_verify(self, aspect_ratio, expected_dimensions):
-        response = self.client.post(
-            "/api/assemble",
-            headers=self.headers,
-            data={
+        class InlineAssemblyThread:
+            def __init__(self, target, args=(), kwargs=None, daemon=False):
+                self.target = target
+                self.args = args
+                self.kwargs = kwargs or {}
+
+            def start(self):
+                # Run the real worker inline so Moto's S3 backend and the test
+                # database stay deterministic; boto3's own threads are untouched.
+                self.target(*self.args, **self.kwargs)
+
+        with patch.object(
+            app_module, "threading",
+            SimpleNamespace(Thread=InlineAssemblyThread),
+        ):
+            response = self.client.post(
+                "/api/assemble",
+                headers=self.headers,
+                data={
                 "project_id": self.project_id,
                 "job_ids": json.dumps([self.source_job_id]),
                 "aspect_ratio": aspect_ratio,
@@ -240,9 +256,9 @@ class CloudAudioRealFfmpegExportTests(unittest.TestCase):
                     "start_seconds": 0.25,
                     "gain": 0.35,
                 }]),
-            },
-            content_type="multipart/form-data",
-        )
+                },
+                content_type="multipart/form-data",
+            )
         self.assertEqual(response.status_code, 202, response.get_json())
         started = response.get_json()
         self.assertEqual(started["cloud_audio_assets_used"], 3)
