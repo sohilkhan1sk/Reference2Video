@@ -51,15 +51,15 @@ def _node_module_path(expression):
 
 def _ffmpeg_path():
     return (
-        shutil.which("ffmpeg")
-        or _node_module_path("process.stdout.write(require('ffmpeg-static') || '')")
+        _node_module_path("process.stdout.write(require('ffmpeg-static') || '')")
+        or shutil.which("ffmpeg")
     )
 
 
 def _ffprobe_path():
     return (
-        shutil.which("ffprobe")
-        or _node_module_path("process.stdout.write(require('@w6s/ffprobe-static').path || '')")
+        _node_module_path("process.stdout.write(require('@w6s/ffprobe-static').path || '')")
+        or shutil.which("ffprobe")
     )
 
 
