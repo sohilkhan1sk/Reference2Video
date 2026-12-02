@@ -391,7 +391,8 @@ def build_audio_mux_command(ffmpeg, silent_video, output_path,
                             music_trim_end_seconds=0,
                             music_fade_in_seconds=0,
                             music_fade_out_start_seconds=0,
-                            music_fade_out_seconds=0):
+                            music_fade_out_seconds=0,
+                            video_duration_seconds=None):
     """Mix optional narration, music and timed SFX with per-track trims and fades."""
     effects = _validated_sound_effects(sound_effects)
     if not voiceover_path and not music_path and not effects:
@@ -403,6 +404,15 @@ def build_audio_mux_command(ffmpeg, silent_video, output_path,
 
     voice_gain = _gain_text(voiceover_gain, 2.0, "Voiceover")
     music_level = _gain_text(music_gain, 1.0, "Music")
+    output_duration = None
+    if video_duration_seconds is not None:
+        try:
+            output_duration = float(video_duration_seconds)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Final video duration must be a number.") from exc
+        if not math.isfinite(output_duration) or not 0 < output_duration <= 3600:
+            raise ValueError("Final video duration must be greater than 0 and at most 3600 seconds.")
+        output_duration = f"{output_duration:.3f}".rstrip("0").rstrip(".")
     command = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-i", str(silent_video)]
     next_input = 1
     voice_index = None
@@ -479,8 +489,14 @@ def build_audio_mux_command(ffmpeg, silent_video, output_path,
         "-filter_complex", ";".join(filters),
         "-map", "0:v:0", "-map", "[aout]",
         "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-        "-shortest", "-movflags", "+faststart", str(output_path),
+        "-shortest",
     ])
+    # apad and a looped music input intentionally keep audio alive. Bound the
+    # mux explicitly to the already-trimmed/crossfaded video duration so those
+    # filters cannot leave an export waiting for an unbounded audio stream.
+    if output_duration is not None:
+        command.extend(["-t", output_duration])
+    command.extend(["-movflags", "+faststart", str(output_path)])
     return command
 
 def _run(command, timeout, runner):
@@ -567,6 +583,22 @@ def assemble_clips(source_paths, output_path, aspect_ratio, ffmpeg_path,
                 raise ValueError(f"Scene {index + 1} transition is invalid.")
             if index == len(edits) - 1 and edit.get("transition_after") == "crossfade":
                 raise ValueError("The final scene cannot crossfade to a following scene.")
+
+    final_video_duration = None
+    edit_durations = [edit.get("duration_seconds") for edit in edits]
+    if all(value is not None for value in edit_durations):
+        try:
+            total_duration = sum(float(value) for value in edit_durations)
+            overlap_duration = sum(
+                float(edit.get("transition_duration_seconds") or 0)
+                for edit in edits[:-1]
+                if edit.get("transition_after") == "crossfade"
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Scene edit durations are invalid for audio export.") from exc
+        final_video_duration = total_duration - overlap_duration
+        if not math.isfinite(final_video_duration) or final_video_duration <= 0:
+            raise ValueError("The final edited video duration must be greater than zero.")
 
     normalized_paths = []
     for index, (source, edit) in enumerate(zip(sources, edits), start=1):
@@ -698,6 +730,7 @@ def assemble_clips(source_paths, output_path, aspect_ratio, ffmpeg_path,
                 music_fade_in_seconds=music_fade_in_seconds,
                 music_fade_out_start_seconds=music_fade_out_start_seconds,
                 music_fade_out_seconds=music_fade_out_seconds,
+                video_duration_seconds=final_video_duration,
             ),
             timeout=600,
             runner=runner,

@@ -87,6 +87,50 @@ class AssemblyTests(unittest.TestCase):
             self.assertIn("-shortest", command)
             self.assertIn("aac", command)
 
+    def test_audio_mux_is_bounded_to_final_video_duration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            voice = Path(tmp) / "voice.wav"
+            voice.write_bytes(b"voice")
+            command = build_audio_mux_command(
+                "ffmpeg", "joined.mp4", "final.mp4",
+                voiceover_path=voice, video_duration_seconds=7.5,
+            )
+            self.assertEqual(command[command.index("-t") + 1], "7.5")
+            with self.assertRaisesRegex(ValueError, "Final video duration"):
+                build_audio_mux_command(
+                    "ffmpeg", "joined.mp4", "final.mp4",
+                    voiceover_path=voice, video_duration_seconds=float("inf"),
+                )
+
+    def test_assembly_passes_trimmed_crossfade_duration_to_audio_mux(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sources = [root / "first.mp4", root / "second.mp4"]
+            voice = root / "voice.wav"
+            for path in sources:
+                path.write_bytes(b"scene")
+            voice.write_bytes(b"voice")
+            edits = normalize_scene_edits([
+                {"trim_start_seconds": 1, "trim_end_seconds": 4.5,
+                 "transition_after": "crossfade", "transition_duration_seconds": 0.5},
+                {"trim_start_seconds": 0.5, "trim_end_seconds": 5},
+            ], [5, 6])
+            calls = []
+
+            def fake_runner(command, **kwargs):
+                calls.append(command)
+                Path(command[-1]).parent.mkdir(parents=True, exist_ok=True)
+                Path(command[-1]).write_bytes(b"fake-output")
+                return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+            assemble_clips(
+                sources, root / "final.mp4", "16:9", "ffmpeg",
+                root / "work", runner=fake_runner,
+                voiceover_path=voice, scene_edits=edits,
+            )
+            mux = calls[-1]
+            self.assertEqual(mux[mux.index("-t") + 1], "7.5")
+
     def test_audio_mux_supports_voiceover_only_and_rejects_invalid_gain(self):
         with tempfile.TemporaryDirectory() as tmp:
             voice = Path(tmp) / "voice.wav"
