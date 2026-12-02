@@ -230,3 +230,25 @@ Saving, importing, auto-saving or exporting a project makes no Gemini, Wan, TTS,
 The assembly panel includes **Export both formats** in addition to the single-format export. It runs two independent FFmpeg assembly jobs sequentially—16:9 landscape (1280×720) followed by 9:16 portrait (720×1280)—using the same scene queue, trim/crossfade edits, uploaded audio tracks and subtitle cues. Sequential execution avoids running two CPU/memory-heavy FFmpeg processes at the same time on a small web instance. Each output has its own progress/result card and download link; if one fails, the other is still attempted.
 
 The batch action locks assembly editing controls while the two jobs run so both outputs use the same settings. It restores the user's selected preview aspect ratio afterward. This is server-side FFmpeg processing only: it does not call Gemini, Wan, TTS or another paid AI provider. The two finished MP4s consume separate storage space. The user must still download temporary local-storage exports before a Render restart/redeploy, or configure the private S3-compatible bucket for durable output storage.
+
+
+## Cloud audio to real FFmpeg export integration test
+
+The CI suite now exercises the complete server-side cloud-audio export path without contacting a paid AI provider or a production storage account.
+
+- The test creates a synthetic silent scene MP4 and synthetic WAV voiceover, music and SFX using the same bundled `ffmpeg-static` binary used by the app.
+- It starts an in-process Moto S3 service, creates a private test bucket, and uses the real `media_store.py` S3 adapter to upload the source clip and project audio assets.
+- It creates a saved project and completed scene-job record in a temporary SQLite database, then submits the normal owner-authenticated `POST /api/assemble` request with cloud asset IDs only.
+- The real background assembly worker downloads the clip and all three audio assets from the S3-compatible test bucket, runs the real FFmpeg normalize/concat/audio-mix pipeline, and uploads the resulting MP4 back to the private test bucket.
+- The test downloads each completed export, uses ffprobe to verify the expected 1280×720 and 720×1280 dimensions and an audio stream, and runs FFmpeg volume detection to reject a silent audio output.
+- It also checks that the worker removes its temporary cloud-audio workspace and local export after the durable upload succeeds.
+
+Run locally after installing the production and test dependencies:
+
+```bash
+python -m pip install -r requirements.txt -r requirements-test.txt
+npm install --no-package-lock --no-audit --no-fund
+python -m unittest discover -s tests -v
+```
+
+The integration test uses Moto's in-process S3 implementation; it does not prove compatibility with a particular live R2/S3 account. CI uses real FFmpeg/ffprobe binaries and synthetic media, not Wan-generated footage. It makes no Gemini, Wan, AI Gateway, TTS or transcription request and has no provider-generation cost. Render deployment and a production bucket/export still require a separate live smoke test.
