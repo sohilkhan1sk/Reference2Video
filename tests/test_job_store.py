@@ -61,6 +61,58 @@ class AssemblyJobStoreTests(unittest.TestCase):
         self.assertTrue(record["actual_has_audio"])
         self.assertIsNone(record["probe_error"])
 
+    def test_generation_request_replay_returns_same_job_without_second_insert(self):
+        created, job_id = job_store.create_video_job_once(
+            "a" * 32, "b" * 64, "clip-once",
+            provider="test", model="test-model", duration=5,
+            estimated_cost_usd=0.5,
+        )
+        self.assertTrue(created)
+        replayed, replay_job_id = job_store.create_video_job_once(
+            "a" * 32, "b" * 64, "clip-second",
+            provider="test", model="test-model", duration=5,
+            estimated_cost_usd=0.5,
+        )
+        self.assertFalse(replayed)
+        self.assertEqual(replay_job_id, job_id)
+        self.assertEqual(len(job_store.list_video_job_records(50)), 1)
+
+    def test_generation_request_key_cannot_be_reused_for_changed_prompt(self):
+        job_store.create_video_job_once(
+            "c" * 32, "d" * 64, "clip-original",
+            provider="test", model="test-model", duration=5,
+        )
+        with self.assertRaisesRegex(ValueError, "different prompt"):
+            job_store.create_video_job_once(
+                "c" * 32, "e" * 64, "clip-changed",
+                provider="test", model="test-model", duration=6,
+            )
+        self.assertEqual(len(job_store.list_video_job_records(50)), 1)
+
+    def test_generation_request_and_job_roll_back_together(self):
+        with self.assertRaises(ValueError):
+            job_store.create_video_job_once(
+                "f" * 32, "1" * 64, "clip-invalid",
+                provider="test", unsupported_column="nope",
+            )
+        created, job_id = job_store.create_video_job_once(
+            "f" * 32, "1" * 64, "clip-valid",
+            provider="test", model="test-model", duration=5,
+        )
+        self.assertTrue(created)
+        self.assertEqual(job_id, "clip-valid")
+
+    def test_generation_request_id_and_fingerprint_are_validated(self):
+        with self.assertRaisesRegex(ValueError, "32 hexadecimal"):
+            job_store.create_video_job_once(
+                "not-a-request-id", "b" * 64, "clip-invalid",
+                provider="test",
+            )
+        with self.assertRaisesRegex(ValueError, "fingerprint"):
+            job_store.create_video_job_once(
+                "a" * 32, "bad", "clip-invalid", provider="test",
+            )
+
     def test_stale_assembly_is_marked_interrupted(self):
         job_store.create_assembly_job(
             "assembly-stale",
