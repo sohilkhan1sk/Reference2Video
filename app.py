@@ -13,7 +13,7 @@ from project_library import (
     serialize_project_payload, parse_project_payload, ProjectPayloadError,
 )
 from job_store import (
-    init_job_store, create_video_job, update_video_job,
+    init_job_store, create_video_job, create_video_job_once, update_video_job,
     get_video_job_record, list_video_job_records, mark_stale_video_jobs,
     create_assembly_job, update_assembly_job, get_assembly_job_record,
     mark_stale_assembly_jobs, job_store_backend,
@@ -666,38 +666,63 @@ def generate_video():
     if resolution not in VIDEO_RATES_USD:
         return jsonify(error="Choose a supported resolution."), 400
 
+    request_id = str(data.get("request_id", "")).strip().lower()
+    if not _valid_media_id(request_id):
+        return jsonify(error="A valid generation request ID is required. Refresh the studio and approve the clip again."), 400
+
     rate_per_second, estimated_cost = estimate_video_cost(duration, resolution)
+    fingerprint_payload = json.dumps({
+        "prompt": prompt, "duration": duration, "aspect_ratio": aspect_ratio,
+        "resolution": resolution, "provider": VIDEO_PROVIDER, "model": VIDEO_MODEL,
+    }, sort_keys=True, separators=(",", ":"))
+    import hashlib
+    fingerprint = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()
     job_id = uuid.uuid4().hex
-    create_video_job(
-        job_id,
-        status="PROCESSING",
-        message="Preparing your approved generation…",
-        created_at=time.time(),
-        approved_at=time.time(),
-        provider=VIDEO_PROVIDER,
-        model=VIDEO_MODEL,
-        duration=duration,
-        aspect_ratio=aspect_ratio,
-        resolution=resolution,
-        rate_per_second_usd=rate_per_second,
-        estimated_cost_usd=estimated_cost,
-    )
-    thread = threading.Thread(
-        target=run_video_job,
-        args=(job_id, prompt, duration, aspect_ratio, resolution),
-        daemon=True
-    )
-    thread.start()
+    try:
+        created, job_id = create_video_job_once(
+            request_id, fingerprint, job_id,
+            status="PROCESSING",
+            message="Preparing your approved generation…",
+            created_at=time.time(),
+            approved_at=time.time(),
+            provider=VIDEO_PROVIDER,
+            model=VIDEO_MODEL,
+            duration=duration,
+            aspect_ratio=aspect_ratio,
+            resolution=resolution,
+            rate_per_second_usd=rate_per_second,
+            estimated_cost_usd=estimated_cost,
+        )
+    except ValueError as exc:
+        return jsonify(error=str(exc), code="idempotency_conflict"), 409
+
+    if created:
+        thread = threading.Thread(
+            target=run_video_job,
+            args=(job_id, prompt, duration, aspect_ratio, resolution),
+            daemon=True
+        )
+        try:
+            thread.start()
+        except Exception:
+            update_video_job(
+                job_id, status="FAILED", message="Could not start generation worker",
+                error="The approved request was recorded but its worker could not start. Contact the owner before retrying to avoid duplicate charges."
+            )
+            app.logger.exception("Could not start video generation worker %s", job_id)
+            return jsonify(job_id=job_id, status="FAILED", error="The request was recorded but the worker could not start. Check job history before attempting another paid generation."), 503
+
     return jsonify(
         job_id=job_id,
-        status="PROCESSING",
+        status="PROCESSING" if created else (get_video_job_record(job_id) or {}).get("status", "PROCESSING"),
+        reused=not created,
         provider=VIDEO_PROVIDER,
         model=VIDEO_MODEL,
         duration=duration,
         resolution=resolution,
         rate_per_second_usd=rate_per_second,
         estimated_cost_usd=estimated_cost
-    ), 202
+    ), 202 if created else 200
 
 
 @app.get("/api/generate/<job_id>")
