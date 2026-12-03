@@ -128,6 +128,18 @@ def init_job_store():
                 if column not in video_columns:
                     _execute(conn, f"ALTER TABLE video_jobs ADD COLUMN {column} {sql_type}")
         _execute(conn, """
+            CREATE TABLE IF NOT EXISTS generation_requests (
+                request_id TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                created_at DOUBLE PRECISION NOT NULL
+            )
+        """)
+        _execute(conn, """
+            CREATE INDEX IF NOT EXISTS idx_generation_requests_created_at
+            ON generation_requests (created_at)
+        """)
+        _execute(conn, """
             CREATE INDEX IF NOT EXISTS idx_video_jobs_created_at
             ON video_jobs (created_at)
         """)
@@ -207,6 +219,54 @@ def create_video_job(job_id, **fields):
     )
     with _connection() as conn:
         _execute(conn, sql, tuple(record[column] for column in columns))
+
+
+def create_video_job_once(request_id, fingerprint, job_id, **fields):
+    """Atomically reserve an approval request and create its job exactly once.
+
+    Returns (created, job_id). A reused key with a different payload raises
+    ValueError. Reservation and job insertion share one DB transaction.
+    """
+    if not isinstance(request_id, str) or len(request_id) != 32 or any(
+        char not in "0123456789abcdef" for char in request_id.lower()
+    ):
+        raise ValueError("Generation request ID must be 32 hexadecimal characters.")
+    if not isinstance(fingerprint, str) or len(fingerprint) != 64 or any(
+        char not in "0123456789abcdef" for char in fingerprint.lower()
+    ):
+        raise ValueError("Generation request fingerprint is invalid.")
+    now = time.time()
+    record = {"job_id": job_id, **fields}
+    record.setdefault("updated_at", now)
+    record.setdefault("created_at", now)
+    record.setdefault("status", "PROCESSING")
+    record.setdefault("message", "Preparing your approved generation…")
+    unknown = set(record) - (_ALLOWED_FIELDS | {"job_id"})
+    if unknown:
+        raise ValueError("Unsupported video job fields: " + ", ".join(sorted(unknown)))
+    with _connection() as conn:
+        inserted = _execute(
+            conn,
+            """INSERT INTO generation_requests (request_id, fingerprint, job_id, created_at)
+               VALUES (?, ?, ?, ?) ON CONFLICT (request_id) DO NOTHING""",
+            (request_id.lower(), fingerprint.lower(), job_id, now),
+        )
+        if inserted.rowcount == 0:
+            existing = _execute(
+                conn, "SELECT fingerprint, job_id FROM generation_requests WHERE request_id = ?",
+                (request_id.lower(),),
+            ).fetchone()
+            if not existing or existing["fingerprint"] != fingerprint.lower():
+                raise ValueError("This generation request ID was already used for a different prompt or configuration. Create a new approval.")
+            return False, existing["job_id"]
+        columns = list(record)
+        placeholders = ", ".join(["?"] * len(columns))
+        _execute(
+            conn,
+            "INSERT INTO video_jobs (" + ", ".join(columns) + ") VALUES (" + placeholders + ")",
+            tuple(record[column] for column in columns),
+        )
+    return True, job_id
 
 
 def update_video_job(job_id, **fields):
