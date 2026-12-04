@@ -555,6 +555,22 @@ def run_video_job(job_id, prompt, duration, aspect_ratio, resolution):
         if completed.returncode != 0:
             details = (completed.stderr or completed.stdout or "Video provider returned an unknown error.")[-2500:]
             lowered = details.lower()
+            if any(marker in lowered for marker in (
+                "poll timeout", "polling timed out", "timed out waiting",
+                "request timed out", "operation timed out", "timeout exceeded",
+            )):
+                update_video_job(
+                    job_id, status="SUBMISSION_UNKNOWN",
+                    message="Provider submission outcome is unknown — check provider activity before retrying",
+                    error=(
+                        "The provider SDK timed out while waiting for a definitive generation result. "
+                        "The upstream task may still be running or may have completed and incurred a charge. "
+                        "Check Vercel AI Gateway/provider activity before creating another approval. "
+                        "No durable provider task ID is currently exposed for automatic reconciliation. "
+                        "Provider detail: " + details
+                    )[:3000]
+                )
+                return
             if "insufficient" in lowered or "credit" in lowered or "balance" in lowered:
                 friendly = "Your Vercel AI Gateway credits may be exhausted or unavailable. Check usage and billing in your Vercel dashboard. Details: " + details
             elif "401" in lowered or "unauthorized" in lowered or "api key" in lowered:
