@@ -230,3 +230,10 @@ Saving, importing, auto-saving or exporting a project makes no Gemini, Wan, TTS,
 The assembly panel includes **Export both formats** in addition to the single-format export. It runs two independent FFmpeg assembly jobs sequentially—16:9 landscape (1280×720) followed by 9:16 portrait (720×1280)—using the same scene queue, trim/crossfade edits, uploaded audio tracks and subtitle cues. Sequential execution avoids running two CPU/memory-heavy FFmpeg processes at the same time on a small web instance. Each output has its own progress/result card and download link; if one fails, the other is still attempted.
 
 The batch action locks assembly editing controls while the two jobs run so both outputs use the same settings. It restores the user's selected preview aspect ratio afterward. This is server-side FFmpeg processing only: it does not call Gemini, Wan, TTS or another paid AI provider. The two finished MP4s consume separate storage space. The user must still download temporary local-storage exports before a Render restart/redeploy, or configure the private S3-compatible bucket for durable output storage.
+
+### Ambiguous provider submission recovery
+
+If the local Node generation process exceeds its 11-minute hard timeout, the job is marked `SUBMISSION_UNKNOWN`, not `FAILED`. The provider may have accepted and started a billable task before the local process stopped. The studio pauses that scene's Generate button and displays a warning to check Vercel AI Gateway/provider activity before creating a new approval. Replaying the same request ID returns the original job.
+
+This is deliberately conservative. The current AI SDK integration waits for the completed MP4 and does not expose a durable upstream provider task ID or a confirmed provider idempotency key. Therefore the app cannot automatically query or cancel an ambiguous upstream task yet. A new request ID is a new approval and can incur another charge. Do not create one until the provider dashboard has been checked. Network retries that reuse the existing request ID are safe.
+
