@@ -555,6 +555,22 @@ def run_video_job(job_id, prompt, duration, aspect_ratio, resolution):
         if completed.returncode != 0:
             details = (completed.stderr or completed.stdout or "Video provider returned an unknown error.")[-2500:]
             lowered = details.lower()
+            if any(marker in lowered for marker in (
+                "poll timeout", "polling timed out", "timed out waiting",
+                "request timed out", "operation timed out", "timeout exceeded",
+            )):
+                update_video_job(
+                    job_id, status="SUBMISSION_UNKNOWN",
+                    message="Provider submission outcome is unknown — check provider activity before retrying",
+                    error=(
+                        "The provider SDK timed out while waiting for a definitive generation result. "
+                        "The upstream task may still be running or may have completed and incurred a charge. "
+                        "Check Vercel AI Gateway/provider activity before creating another approval. "
+                        "No durable provider task ID is currently exposed for automatic reconciliation. "
+                        "Provider detail: " + details
+                    )[:3000]
+                )
+                return
             if "insufficient" in lowered or "credit" in lowered or "balance" in lowered:
                 friendly = "Your Vercel AI Gateway credits may be exhausted or unavailable. Check usage and billing in your Vercel dashboard. Details: " + details
             elif "401" in lowered or "unauthorized" in lowered or "api key" in lowered:
@@ -618,10 +634,20 @@ def run_video_job(job_id, prompt, duration, aspect_ratio, resolution):
             except OSError:
                 app.logger.warning("Could not remove local MP4 copy for job %s after durable upload", job_id)
     except subprocess.TimeoutExpired:
-        app.logger.exception("Wan generation timed out for job %s", job_id)
+        # The SDK may have submitted a billable provider task before the local
+        # process timeout. Without a provider task ID, this outcome is ambiguous:
+        # never label it FAILED or encourage a fresh paid request automatically.
+        app.logger.exception("Wan generation submission outcome is unknown for job %s", job_id)
         update_video_job(
-            job_id, status="FAILED", message="Video generation timed out",
-            error="Video generation took longer than 10 minutes and timed out. Please try a shorter clip."
+            job_id, status="SUBMISSION_UNKNOWN",
+            message="Provider submission outcome is unknown — do not submit this scene again yet",
+            error=(
+                "The local generation process timed out before a definitive provider result was recorded. "
+                "The provider may still be processing or may have completed a billable task. "
+                "Check the Vercel AI Gateway/provider activity before creating a new approval. "
+                "This job cannot currently be reconciled automatically because the SDK integration "
+                "does not expose a durable provider task ID."
+            )
         )
     except Exception as exc:
         app.logger.exception("Wan generation job %s failed", job_id)
@@ -731,8 +757,12 @@ def get_video_job(job_id):
     payload = get_video_job_record(job_id)
     if not payload:
         return jsonify(error="Video job not found. It may have expired after a server restart. Please generate again."), 404
-    if payload["status"] == "FAILED":
-        return jsonify(status="FAILED", error=payload.get("error", "Video generation failed.")), 200
+    if payload["status"] in {"FAILED", "SUBMISSION_UNKNOWN"}:
+        return jsonify(
+            status=payload["status"],
+            message=payload.get("message", "Video generation did not complete."),
+            error=payload.get("error", "Check provider activity before retrying.")
+        ), 200
     completed = payload["status"] == "COMPLETED"
     return jsonify(
         status=payload["status"],

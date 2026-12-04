@@ -113,6 +113,28 @@ class AssemblyJobStoreTests(unittest.TestCase):
                 "a" * 32, "bad", "clip-invalid", provider="test",
             )
 
+    def test_provider_submission_unknown_is_persisted_as_non_retryable_state(self):
+        job_store.create_video_job_once(
+            "9" * 32, "8" * 64, "clip-unknown",
+            provider="test", model="test-model", duration=5,
+        )
+        job_store.update_video_job(
+            "clip-unknown",
+            status="SUBMISSION_UNKNOWN",
+            message="Provider submission outcome is unknown",
+            error="Check provider activity before creating another approval.",
+        )
+        record = job_store.get_video_job_record("clip-unknown")
+        self.assertEqual(record["status"], "SUBMISSION_UNKNOWN")
+        self.assertIn("Check provider activity", record["error"])
+        # A replay with the same request key must continue to resolve to this job.
+        replayed, replay_job_id = job_store.create_video_job_once(
+            "9" * 32, "8" * 64, "clip-duplicate",
+            provider="test", model="test-model", duration=5,
+        )
+        self.assertFalse(replayed)
+        self.assertEqual(replay_job_id, "clip-unknown")
+
     def test_stale_assembly_is_marked_interrupted(self):
         job_store.create_assembly_job(
             "assembly-stale",
