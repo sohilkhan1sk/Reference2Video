@@ -113,6 +113,36 @@ class AssemblyJobStoreTests(unittest.TestCase):
                 "a" * 32, "bad", "clip-invalid", provider="test",
             )
 
+    def test_stale_video_generation_becomes_unknown_not_failed(self):
+        job_store.create_video_job(
+            "clip-stale",
+            provider="test-provider",
+            model="test-model",
+            updated_at=time.time() - 120,
+        )
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=60)
+        self.assertEqual(changed, 1)
+        record = job_store.get_video_job_record("clip-stale")
+        self.assertEqual(record["status"], "SUBMISSION_UNKNOWN")
+        self.assertIn("provider may still be processing", record["error"].lower())
+
+    def test_stale_video_sweep_does_not_change_terminal_or_recent_jobs(self):
+        job_store.create_video_job(
+            "clip-recent",
+            provider="test-provider",
+            updated_at=time.time(),
+        )
+        job_store.create_video_job(
+            "clip-done",
+            provider="test-provider",
+            status="COMPLETED",
+            updated_at=time.time() - 500,
+        )
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=60)
+        self.assertEqual(changed, 0)
+        self.assertEqual(job_store.get_video_job_record("clip-recent")["status"], "PROCESSING")
+        self.assertEqual(job_store.get_video_job_record("clip-done")["status"], "COMPLETED")
+
     def test_stale_assembly_is_marked_interrupted(self):
         job_store.create_assembly_job(
             "assembly-stale",
