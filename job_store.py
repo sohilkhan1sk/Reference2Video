@@ -308,15 +308,22 @@ def list_video_job_records(limit=20):
 
 
 def mark_stale_video_jobs(stale_after_seconds=1200):
-    """Fail abandoned jobs after 20 minutes; Wan's current worker timeout is 11 minutes."""
+    """Quarantine abandoned generations whose provider outcome is unknown.
+
+    A worker timeout or process restart does not prove that the remote provider
+    rejected the request. Keep the job non-retryable until it is reconciled.
+    """
     cutoff = time.time() - max(60, int(stale_after_seconds))
-    message = "The worker stopped before this clip finished. Start a new approved generation."
+    message = (
+        "The worker stopped before the provider outcome was confirmed. "
+        "Check provider activity before authorizing another generation."
+    )
     with _connection() as conn:
         cursor = _execute(
             conn,
             """UPDATE video_jobs
-               SET status = 'FAILED',
-                   message = 'Generation interrupted',
+               SET status = 'SUBMISSION_UNKNOWN',
+                   message = 'Provider submission outcome unknown',
                    error = ?,
                    updated_at = ?
                WHERE status = 'PROCESSING' AND updated_at < ?""",
