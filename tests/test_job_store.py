@@ -113,6 +113,42 @@ class AssemblyJobStoreTests(unittest.TestCase):
                 "a" * 32, "bad", "clip-invalid", provider="test",
             )
 
+    def test_stale_generation_becomes_submission_unknown_not_failed(self):
+        job_store.create_video_job(
+            "clip-stale", provider="test", model="test-model",
+            updated_at=time.time() - 120,
+        )
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=60)
+        self.assertEqual(changed, 1)
+        record = job_store.get_video_job_record("clip-stale")
+        self.assertEqual(record["status"], "SUBMISSION_UNKNOWN")
+        self.assertIn("provider", record["message"].lower())
+        self.assertIn("check provider activity", record["error"].lower())
+
+    def test_recent_generation_remains_processing(self):
+        job_store.create_video_job(
+            "clip-recent", provider="test", model="test-model",
+            updated_at=time.time(),
+        )
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=60)
+        self.assertEqual(changed, 0)
+        self.assertEqual(
+            job_store.get_video_job_record("clip-recent")["status"],
+            "PROCESSING",
+        )
+
+    def test_completed_generation_is_not_changed_by_stale_cleanup(self):
+        job_store.create_video_job(
+            "clip-complete", provider="test", model="test-model",
+            status="COMPLETED", updated_at=time.time() - 3600,
+        )
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=60)
+        self.assertEqual(changed, 0)
+        self.assertEqual(
+            job_store.get_video_job_record("clip-complete")["status"],
+            "COMPLETED",
+        )
+
     def test_stale_assembly_is_marked_interrupted(self):
         job_store.create_assembly_job(
             "assembly-stale",
