@@ -49,5 +49,30 @@ class ProviderOperationStoreTests(unittest.TestCase):
             provider_operations.save_provider_operation("missing", "gateway", "model", {"id": "x"})
 
 
+    def test_identical_replay_does_not_reset_status_or_submission_time(self):
+        operation = {"id": "accepted-task"}
+        first = provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", operation
+        )
+        completed = provider_operations.record_provider_check("job-1", "COMPLETED")
+        replay = provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", operation
+        )
+        self.assertEqual(replay["provider_status"], "COMPLETED")
+        self.assertEqual(replay["submitted_at"], first["submitted_at"])
+        self.assertEqual(replay["last_checked_at"], completed["last_checked_at"])
+
+    def test_different_operation_cannot_overwrite_existing_operation(self):
+        original = {"id": "accepted-task"}
+        provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", original
+        )
+        with self.assertRaisesRegex(ValueError, "different provider operation"):
+            provider_operations.save_provider_operation(
+                "job-1", "gateway", "model", {"id": "replacement-task"}
+            )
+        saved = provider_operations.get_provider_operation("job-1")
+        self.assertEqual(saved["operation"], original)
+
 if __name__ == "__main__":
     unittest.main()
