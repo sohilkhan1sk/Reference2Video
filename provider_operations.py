@@ -30,6 +30,11 @@ def init_provider_operations():
 
 
 def save_provider_operation(job_id, provider, model, operation):
+    """Persist the first provider operation; never replace an accepted operation.
+
+    Replays with identical data are safe. A different operation for the same
+    local job is a conflict and must be reconciled manually, not overwritten.
+    """
     if not isinstance(operation, dict) or not operation:
         raise ValueError("Provider operation must be a non-empty JSON object.")
     serialized = json.dumps(operation, separators=(",", ":"), sort_keys=True)
@@ -48,13 +53,26 @@ def save_provider_operation(job_id, provider, model, operation):
                (job_id, provider, model, operation_json, submitted_at,
                 provider_status, last_error)
                VALUES (?, ?, ?, ?, ?, 'RUNNING', NULL)
-               ON CONFLICT (job_id) DO UPDATE SET
-                 provider=excluded.provider, model=excluded.model,
-                 operation_json=excluded.operation_json,
-                 submitted_at=excluded.submitted_at,
-                 provider_status='RUNNING', last_error=NULL""",
+               ON CONFLICT (job_id) DO NOTHING""",
             (job_id, provider, model, serialized, now),
         )
+        existing = job_store._execute(
+            conn,
+            """SELECT provider, model, operation_json
+               FROM provider_operations WHERE job_id = ?""",
+            (job_id,),
+        ).fetchone()
+        if not existing:
+            raise RuntimeError("Provider operation reservation could not be read back.")
+        if (
+            existing["provider"] != provider
+            or existing["model"] != model
+            or existing["operation_json"] != serialized
+        ):
+            raise ValueError(
+                "A different provider operation is already recorded for this job. "
+                "The existing operation was preserved; reconcile it before proceeding."
+            )
     return get_provider_operation(job_id)
 
 
