@@ -49,5 +49,40 @@ class ProviderOperationStoreTests(unittest.TestCase):
             provider_operations.save_provider_operation("missing", "gateway", "model", {"id": "x"})
 
 
+    def test_identical_replay_preserves_original_status_and_timestamp(self):
+        operation = {"id": "opaque-task"}
+        first = provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", operation
+        )
+        provider_operations.record_provider_check("job-1", "COMPLETED")
+        replay = provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", operation
+        )
+        self.assertEqual(replay["operation"], operation)
+        self.assertEqual(replay["provider_status"], "COMPLETED")
+        self.assertEqual(replay["submitted_at"], first["submitted_at"])
+
+    def test_conflicting_replay_cannot_replace_original_operation(self):
+        original = {"id": "accepted-task"}
+        provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", original
+        )
+        with self.assertRaisesRegex(ValueError, "cannot be replaced"):
+            provider_operations.save_provider_operation(
+                "job-1", "gateway", "model", {"id": "different-task"}
+            )
+        saved = provider_operations.get_provider_operation("job-1")
+        self.assertEqual(saved["operation"], original)
+
+    def test_provider_or_model_change_is_rejected(self):
+        provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", {"id": "accepted-task"}
+        )
+        with self.assertRaises(ValueError):
+            provider_operations.save_provider_operation(
+                "job-1", "other-gateway", "model", {"id": "accepted-task"}
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
