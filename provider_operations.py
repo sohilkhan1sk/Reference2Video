@@ -48,14 +48,20 @@ def save_provider_operation(job_id, provider, model, operation):
                (job_id, provider, model, operation_json, submitted_at,
                 provider_status, last_error)
                VALUES (?, ?, ?, ?, ?, 'RUNNING', NULL)
-               ON CONFLICT (job_id) DO UPDATE SET
-                 provider=excluded.provider, model=excluded.model,
-                 operation_json=excluded.operation_json,
-                 submitted_at=excluded.submitted_at,
-                 provider_status='RUNNING', last_error=NULL""",
+               ON CONFLICT (job_id) DO NOTHING""",
             (job_id, provider, model, serialized, now),
         )
-    return get_provider_operation(job_id)
+    saved = get_provider_operation(job_id)
+    if (
+        saved["provider"] != provider
+        or saved["model"] != model
+        or saved["operation"] != operation
+    ):
+        raise ValueError(
+            "A different provider operation is already recorded for this job; "
+            "the accepted operation cannot be replaced."
+        )
+    return saved
 
 
 def get_provider_operation(job_id):
