@@ -28,6 +28,7 @@ from media_store import (
     upload_project_asset_file, read_project_asset_bytes, download_project_asset_file,
     delete_project_asset_object,
 )
+from provider_operations import init_provider_operations
 
 load_dotenv()
 app = Flask(__name__)
@@ -45,6 +46,9 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 GENERATED_DIR.mkdir(exist_ok=True)
 ASSEMBLY_DIR.mkdir(parents=True, exist_ok=True)
 init_job_store()
+# Create the durable upstream-operation table before any generation/recovery route
+# can use it. This migration is safe to run on every process startup.
+init_provider_operations()
 mark_stale_video_jobs()
 mark_stale_assembly_jobs()
 ALLOWED = {"mp4", "mov", "webm", "mkv", "avi"}
