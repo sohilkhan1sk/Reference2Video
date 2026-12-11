@@ -23,6 +23,15 @@ class ProviderOperationStoreTests(unittest.TestCase):
         self.backend.stop()
         self.tempdir.cleanup()
 
+    def test_startup_migration_is_idempotent(self):
+        # Flask may initialize the schema on every Render process start.
+        provider_operations.init_provider_operations()
+        provider_operations.init_provider_operations()
+        saved = provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", {"id": "startup-safe"}
+        )
+        self.assertEqual(saved["operation"], {"id": "startup-safe"})
+
     def test_operation_is_persisted_and_reloaded(self):
         operation = {"id": "opaque-task", "pollUrl": "https://gateway.example/status"}
         saved = provider_operations.save_provider_operation(
