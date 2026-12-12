@@ -113,6 +113,42 @@ class AssemblyJobStoreTests(unittest.TestCase):
                 "a" * 32, "bad", "clip-invalid", provider="test",
             )
 
+    def test_stale_video_generation_is_quarantined_as_unknown(self):
+        job_store.create_video_job(
+            "video-stale", provider="gateway", model="wan",
+            updated_at=time.time() - 120,
+        )
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=60)
+        self.assertEqual(changed, 1)
+        record = job_store.get_video_job_record("video-stale")
+        self.assertEqual(record["status"], "SUBMISSION_UNKNOWN")
+        self.assertIn("provider outcome", record["message"].lower())
+        self.assertIn("before authorizing", record["error"].lower())
+
+    def test_recent_video_generation_remains_processing(self):
+        job_store.create_video_job(
+            "video-recent", provider="gateway", model="wan",
+            updated_at=time.time(),
+        )
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=60)
+        self.assertEqual(changed, 0)
+        self.assertEqual(
+            job_store.get_video_job_record("video-recent")["status"],
+            "PROCESSING",
+        )
+
+    def test_completed_video_generation_is_never_quarantined(self):
+        job_store.create_video_job(
+            "video-complete", provider="gateway", model="wan",
+            status="COMPLETED", updated_at=time.time() - 120,
+        )
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=60)
+        self.assertEqual(changed, 0)
+        self.assertEqual(
+            job_store.get_video_job_record("video-complete")["status"],
+            "COMPLETED",
+        )
+
     def test_stale_assembly_is_marked_interrupted(self):
         job_store.create_assembly_job(
             "assembly-stale",
