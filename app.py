@@ -624,8 +624,13 @@ def run_video_job(job_id, prompt, duration, aspect_ratio, resolution):
     except subprocess.TimeoutExpired:
         app.logger.exception("Wan generation timed out for job %s", job_id)
         update_video_job(
-            job_id, status="FAILED", message="Video generation timed out",
-            error="Video generation took longer than 10 minutes and timed out. Please try a shorter clip."
+            job_id, status="SUBMISSION_UNKNOWN",
+            message="Provider submission outcome unknown",
+            error=(
+                "The local worker timed out while waiting for the provider. "
+                "The provider may still be processing or may have accepted a billable request. "
+                "Check provider activity before authorizing another generation."
+            )
         )
     except Exception as exc:
         app.logger.exception("Wan generation job %s failed", job_id)

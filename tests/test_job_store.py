@@ -41,6 +41,22 @@ class AssemblyJobStoreTests(unittest.TestCase):
         self.assertEqual(updated["output_uri"], "s3://bucket/exports/a.mp4")
         self.assertEqual(len(job_store.list_assembly_job_records()), 1)
 
+    def test_stale_processing_video_job_becomes_submission_unknown(self):
+        job_store.create_video_job("stale-clip", provider="test", model="test-model")
+        old_time = time.time() - 3600
+        job_store.update_video_job("stale-clip", updated_at=old_time)
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=1200)
+        record = job_store.get_video_job_record("stale-clip")
+        self.assertEqual(changed, 1)
+        self.assertEqual(record["status"], "SUBMISSION_UNKNOWN")
+        self.assertIn("Check provider activity", record["error"])
+
+    def test_recent_processing_video_job_is_not_quarantined(self):
+        job_store.create_video_job("recent-clip", provider="test", model="test-model")
+        changed = job_store.mark_stale_video_jobs(stale_after_seconds=1200)
+        self.assertEqual(changed, 0)
+        self.assertEqual(job_store.get_video_job_record("recent-clip")["status"], "PROCESSING")
+
     def test_video_job_persists_measured_media_metadata(self):
         job_store.create_video_job(
             "clip-measured", provider="test-provider", model="test-model", duration=5
