@@ -9,6 +9,9 @@ import time
 import job_store
 
 
+_TERMINAL_PROVIDER_STATUSES = {"COMPLETED", "FAILED"}
+
+
 def init_provider_operations():
     with job_store._connection() as conn:
         job_store._execute(conn, """
@@ -77,16 +80,33 @@ def get_provider_operation(job_id):
 
 
 def record_provider_check(job_id, status, error=None):
+    """Record a poll without allowing a late response to undo a terminal result.
+
+    The SQL CASE is atomic across concurrent pollers. Poll timestamps continue
+    updating after completion, but terminal status/error remain authoritative.
+    """
     allowed = {"RUNNING", "COMPLETED", "FAILED", "UNKNOWN"}
     if status not in allowed:
         raise ValueError("Unsupported provider status.")
+    terminal = tuple(sorted(_TERMINAL_PROVIDER_STATUSES))
+    placeholders = ", ".join(["?"] * len(terminal))
+    checked_at = time.time()
+    normalized_error = str(error)[:2000] if error else None
     with job_store._connection() as conn:
         cursor = job_store._execute(
             conn,
-            """UPDATE provider_operations
-               SET provider_status=?, last_checked_at=?, last_error=?
-               WHERE job_id=?""",
-            (status, time.time(), str(error)[:2000] if error else None, job_id),
+            f"""UPDATE provider_operations
+                SET provider_status = CASE
+                        WHEN provider_status IN ({placeholders}) THEN provider_status
+                        ELSE ?
+                    END,
+                    last_checked_at = ?,
+                    last_error = CASE
+                        WHEN provider_status IN ({placeholders}) THEN last_error
+                        ELSE ?
+                    END
+                WHERE job_id = ?""",
+            terminal + (status, checked_at) + terminal + (normalized_error, job_id),
         )
         if cursor.rowcount != 1:
             raise KeyError(f"Provider operation not found: {job_id}")
