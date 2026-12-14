@@ -24,7 +24,6 @@ class ProviderOperationStoreTests(unittest.TestCase):
         self.tempdir.cleanup()
 
     def test_startup_migration_is_idempotent(self):
-        # Flask may initialize the schema on every Render process start.
         provider_operations.init_provider_operations()
         provider_operations.init_provider_operations()
         saved = provider_operations.save_provider_operation(
@@ -56,7 +55,6 @@ class ProviderOperationStoreTests(unittest.TestCase):
     def test_unknown_job_is_rejected(self):
         with self.assertRaises(KeyError):
             provider_operations.save_provider_operation("missing", "gateway", "model", {"id": "x"})
-
 
     def test_identical_replay_preserves_original_status_and_timestamp(self):
         operation = {"id": "opaque-task"}
@@ -91,6 +89,31 @@ class ProviderOperationStoreTests(unittest.TestCase):
             provider_operations.save_provider_operation(
                 "job-1", "other-gateway", "model", {"id": "accepted-task"}
             )
+
+    def test_late_running_poll_cannot_downgrade_completed_operation(self):
+        provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", {"id": "accepted-task"}
+        )
+        provider_operations.record_provider_check("job-1", "COMPLETED")
+        checked = provider_operations.record_provider_check(
+            "job-1", "RUNNING", error="stale response"
+        )
+        self.assertEqual(checked["provider_status"], "COMPLETED")
+        self.assertIsNone(checked["last_error"])
+        self.assertIsNotNone(checked["last_checked_at"])
+
+    def test_late_unknown_poll_cannot_downgrade_failed_operation(self):
+        provider_operations.save_provider_operation(
+            "job-1", "gateway", "model", {"id": "accepted-task"}
+        )
+        provider_operations.record_provider_check(
+            "job-1", "FAILED", error="provider rejected request"
+        )
+        checked = provider_operations.record_provider_check(
+            "job-1", "UNKNOWN", error="temporary status outage"
+        )
+        self.assertEqual(checked["provider_status"], "FAILED")
+        self.assertEqual(checked["last_error"], "provider rejected request")
 
 
 if __name__ == "__main__":
