@@ -45,7 +45,7 @@ class ProviderReconciliationTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "RUNNING")
         record.assert_called_once_with("job-1", "RUNNING")
-        update.assert_not_called()
+        self.assertEqual(update.call_args.kwargs["status"], "PROCESSING")
 
     @patch.object(reconciliation, "get_provider_operation")
     @patch.object(reconciliation, "record_provider_check")
