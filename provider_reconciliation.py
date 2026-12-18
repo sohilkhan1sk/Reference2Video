@@ -96,6 +96,12 @@ def reconcile_provider_operation(
             return {"job_id": job_id, "status": "FAILED", "error": error}
 
         record_provider_check(job_id, "RUNNING")
+        update_video_job(
+            job_id,
+            status="PROCESSING",
+            message="Provider confirms that the approved video is still generating.",
+            error=None,
+        )
         return {"job_id": job_id, "status": "RUNNING", "reused": False}
 
     except Exception as exc:

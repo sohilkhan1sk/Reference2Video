@@ -28,7 +28,8 @@ from media_store import (
     upload_project_asset_file, read_project_asset_bytes, download_project_asset_file,
     delete_project_asset_object,
 )
-from provider_operations import init_provider_operations
+from provider_operations import init_provider_operations, get_provider_operation
+from provider_reconciliation import reconcile_provider_operation
 
 load_dotenv()
 app = Flask(__name__)
@@ -761,6 +762,84 @@ def get_video_job(job_id):
         resolution=payload.get("resolution"),
         estimated_cost_usd=payload.get("estimated_cost_usd")
     ), 200
+
+
+@app.post("/api/generation-requests/<job_id>/reconcile")
+def reconcile_generation_request(job_id):
+    """Poll a previously persisted provider operation; this route never submits video."""
+    if not owner_token_matches(request.headers.get("X-Owner-Token", "")):
+        return jsonify(error="Owner access token is missing or invalid."), 403
+    if not _valid_media_id(job_id):
+        return jsonify(error="Invalid generation job ID."), 400
+
+    job = get_video_job_record(job_id)
+    if not job:
+        return jsonify(error="Generation job was not found."), 404
+    if job.get("status") in {"COMPLETED", "FAILED"}:
+        return jsonify(
+            job_id=job_id, status=job["status"], reused=True,
+            message=job.get("message", "Generation is already terminal.")
+        ), 200
+    if job.get("status") not in {"PROCESSING", "SUBMISSION_UNKNOWN"}:
+        return jsonify(
+            error="This job is not eligible for provider reconciliation.",
+            status=job.get("status")
+        ), 409
+
+    saved_operation = get_provider_operation(job_id)
+    if not saved_operation:
+        # Never guess a provider task ID or re-submit an ambiguous request.
+        return jsonify(
+            error=(
+                "No provider operation was saved for this job. Its submission outcome "
+                "cannot be reconciled automatically. Check provider activity before "
+                "authorizing another generation."
+            ),
+            status="SUBMISSION_UNKNOWN"
+        ), 409
+    if not os.getenv("AI_GATEWAY_API_KEY", "").strip():
+        return jsonify(error="AI_GATEWAY_API_KEY is not configured on this service."), 503
+    if not shutil.which("node"):
+        return jsonify(error="Node.js is unavailable; provider status cannot be checked."), 503
+
+    script = ROOT / "scripts" / "wan-async.mjs"
+    if not script.is_file():
+        app.logger.error("Wan async status adapter is missing: %s", script)
+        return jsonify(error="The asynchronous provider status adapter is not installed."), 503
+
+    try:
+        result = reconcile_provider_operation(
+            job_id,
+            generated_dir=GENERATED_DIR,
+            script_path=script,
+            node_binary=shutil.which("node"),
+            timeout_seconds=180,
+            env=os.environ.copy(),
+        )
+        refreshed = get_video_job_record(job_id) or {}
+        response = {
+            "job_id": job_id,
+            "status": result.get("status", refreshed.get("status", "SUBMISSION_UNKNOWN")),
+            "reused": bool(result.get("reused")),
+            "message": refreshed.get("message", "Provider status checked."),
+            "video_url": f"/api/generated/{job_id}" if refreshed.get("status") == "COMPLETED" else None,
+            "download_url": f"/api/generated/{job_id}?download=1" if refreshed.get("status") == "COMPLETED" else None,
+        }
+        if result.get("error"):
+            response["error"] = result["error"]
+        return jsonify(response), 200
+    except KeyError:
+        return jsonify(error="No saved provider operation exists for this generation.", status="SUBMISSION_UNKNOWN"), 409
+    except Exception as exc:
+        app.logger.warning("Provider reconciliation failed for job %s: %s", job_id, exc)
+        current = get_video_job_record(job_id) or {}
+        return jsonify(
+            error=(
+                "Provider status could not be confirmed. No new generation was submitted. "
+                "Keep this job and retry status checking; do not authorize another paid request yet."
+            ),
+            status=current.get("status", "SUBMISSION_UNKNOWN")
+        ), 503
 
 
 @app.get("/api/jobs")

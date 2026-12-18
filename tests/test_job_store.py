@@ -42,9 +42,11 @@ class AssemblyJobStoreTests(unittest.TestCase):
         self.assertEqual(len(job_store.list_assembly_job_records()), 1)
 
     def test_stale_processing_video_job_becomes_submission_unknown(self):
-        job_store.create_video_job("stale-clip", provider="test", model="test-model")
         old_time = time.time() - 3600
-        job_store.update_video_job("stale-clip", updated_at=old_time)
+        job_store.create_video_job(
+            "stale-clip", provider="test", model="test-model",
+            updated_at=old_time,
+        )
         changed = job_store.mark_stale_video_jobs(stale_after_seconds=1200)
         record = job_store.get_video_job_record("stale-clip")
         self.assertEqual(changed, 1)
