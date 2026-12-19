@@ -36,7 +36,9 @@ if(job.status==='COMPLETED'){
 if(job.artifact_available){output='<video controls playsinline preload="metadata" src="'+esc(job.video_url)+'"></video><div class="video-actions"><a href="'+esc(job.download_url)+'">Download MP4 ↓</a><button type="button" class="secondary add-to-assembly" data-job="'+esc(job.job_id)+'">Add to assembly +</button></div>';}
 else{output='<p class="history-missing">Clip metadata is saved, but its MP4 file is no longer on this server. Configure persistent media storage to retain video files across redeploys.</p>';}
 }else if(job.status==='FAILED'){output='<p class="generation-error">'+esc(job.error||job.message||'Generation failed.')+'</p>';}
-else{output='<button type="button" class="secondary resume-history" data-job="'+esc(job.job_id)+'">Resume tracking</button><div class="history-resume-output" id="resume-out-'+esc(job.job_id)+'"></div>';}
+else if(job.status==='SUBMISSION_UNKNOWN'){
+output='<p class="history-warning">The provider may have accepted this billable request, but its outcome is not confirmed. Check the saved operation before considering another generation.</p><button type="button" class="secondary reconcile-history" data-job="'+esc(job.job_id)+'">Check existing provider job ↻</button><div class="history-resume-output" id="resume-out-'+esc(job.job_id)+'"></div>';
+}else{output='<button type="button" class="secondary resume-history" data-job="'+esc(job.job_id)+'">Resume tracking</button><div class="history-resume-output" id="resume-out-'+esc(job.job_id)+'"></div>';}
 return '<article class="history-card"><div class="between"><strong>'+esc(job.status||'UNKNOWN')+'</strong><small>'+esc(created)+'</small></div><p>'+esc(details)+'</p>'+output+'</article>';
 }).join('');
 document.querySelectorAll('.resume-history').forEach(button=>button.addEventListener('click',()=>{
@@ -45,6 +47,18 @@ button.disabled=true;
 output.innerHTML='<div class="generation-status"><span class="spinner"></span><span id="gen-message">Reconnecting to the saved job…</span><strong id="gen-time">--:--</strong></div>';
 const started=Date.now();const timer=setInterval(()=>{const clock=output.querySelector('#gen-time');if(clock)clock.textContent=formatElapsed(Date.now()-started);},1000);
 pollVideoJob(jobId,output,button,timer);
+}));
+document.querySelectorAll('.reconcile-history').forEach(button=>button.addEventListener('click',async()=>{
+const jobId=button.dataset.job,output=document.getElementById('resume-out-'+jobId),token=document.getElementById('videoAccessToken')?.value.trim()||'';
+if(!token){if(output)output.textContent='Enter the owner access token before checking provider status.';return;}
+button.disabled=true;if(output)output.textContent='Checking the saved provider operation. This does not submit a new generation request…';
+try{
+const response=await fetch('/api/generation-requests/'+encodeURIComponent(jobId)+'/reconcile',{method:'POST',headers:{'X-Owner-Token':token}});
+const data=await readJsonResponse(response,'Provider recovery');
+if(!response.ok)throw Error(data.error||'Provider status could not be confirmed (HTTP '+response.status+').');
+if(output)output.textContent='Provider status: '+(data.status||'UNKNOWN')+'. '+(data.message||'Refreshing generation history…');
+await loadRecentJobs();
+}catch(err){if(output)output.textContent=err.message;button.disabled=false;}
 }));
 document.querySelectorAll('.add-to-assembly').forEach(button=>button.addEventListener('click',()=>{
 queueAssemblyClip(button.dataset.job);
