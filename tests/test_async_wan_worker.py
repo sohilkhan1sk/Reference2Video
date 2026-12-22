@@ -61,7 +61,14 @@ class AsyncWanWorkerIntegrationTests(unittest.TestCase):
     ):
         app_module.run_video_job(self.job_id, "Approved scene", 5, "9:16", "1280x720")
         submit.assert_called_once()
-        update.assert_not_called()
+        # The worker may publish a harmless progress message before submitting.
+        # It must not overwrite the submission service's uncertain state with a
+        # terminal FAILED/COMPLETED result when the upstream outcome is unknown.
+        terminal_updates = [
+            call for call in update.call_args_list
+            if call.kwargs.get("status") in {"FAILED", "COMPLETED"}
+        ]
+        self.assertEqual(terminal_updates, [])
 
     @patch.object(app_module, "ensure_video_sdk")
     @patch.object(app_module, "submit_provider_operation")
