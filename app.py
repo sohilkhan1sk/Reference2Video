@@ -30,6 +30,7 @@ from media_store import (
 )
 from provider_operations import init_provider_operations, get_provider_operation
 from provider_reconciliation import reconcile_provider_operation
+from provider_submission import submit_provider_operation
 
 load_dotenv()
 app = Flask(__name__)
@@ -539,64 +540,109 @@ def run_assembly_job(assembly_id, source_job_ids, aspect_ratio,
 
 
 def run_video_job(job_id, prompt, duration, aspect_ratio, resolution):
-    input_path = GENERATED_DIR / f"{job_id}.json"
-    output_path = GENERATED_DIR / f"{job_id}.mp4"
-    try:
-        update_video_job(job_id, message="Preparing the video-generation runtime…")
-        ensure_video_sdk()
-        update_video_job(job_id, message="Sending your approved prompt to Wan v3.0…")
-        input_path.write_text(json.dumps({
-            "prompt": prompt,
-            "duration": duration,
-            "aspectRatio": aspect_ratio,
-            "resolution": resolution
-        }), encoding="utf-8")
-        script = ROOT / "scripts" / "generate-video.mjs"
-        completed = subprocess.run(
-            ["node", str(script), str(input_path), str(output_path)],
-            cwd=str(ROOT), capture_output=True, text=True, timeout=660,
-            env=os.environ.copy()
-        )
-        if completed.returncode != 0:
-            details = (completed.stderr or completed.stdout or "Video provider returned an unknown error.")[-2500:]
-            lowered = details.lower()
-            if "insufficient" in lowered or "credit" in lowered or "balance" in lowered:
-                friendly = "Your Vercel AI Gateway credits may be exhausted or unavailable. Check usage and billing in your Vercel dashboard. Details: " + details
-            elif "401" in lowered or "unauthorized" in lowered or "api key" in lowered:
-                friendly = "Vercel AI Gateway rejected the API key. Check AI_GATEWAY_API_KEY in this service's Render Environment."
-            elif "429" in lowered or "rate limit" in lowered:
-                friendly = "The video model is rate-limited right now. Please wait a little and retry. Details: " + details
-            else:
-                friendly = "Video generation failed. Please retry. Details: " + details
-            raise RuntimeError(friendly)
-        if not output_path.exists() or output_path.stat().st_size < 1024:
-            raise RuntimeError("The video provider returned no usable MP4 file. Please retry.")
+    """Submit once, then poll only the persisted Wan operation.
 
-        # A probe failure must not discard a clip that may already have incurred a charge.
+    A worker restart is recoverable through the owner-authenticated reconcile
+    endpoint because submission and operation persistence happen before polling.
+    """
+    output_path = GENERATED_DIR / f"{job_id}.mp4"
+    script = ROOT / "scripts" / "wan-async.mjs"
+    try:
+        update_video_job(job_id, message="Preparing the asynchronous Wan runtime…")
+        ensure_video_sdk()
+        if not script.is_file():
+            raise RuntimeError("The asynchronous Wan adapter is missing from this deployment.")
+
+        # One paid submission only. The service persists the opaque operation
+        # before returning; ambiguous outcomes are quarantined as SUBMISSION_UNKNOWN.
+        submit_provider_operation(
+            job_id,
+            prompt=prompt,
+            duration=duration,
+            aspect_ratio=aspect_ratio,
+            resolution=resolution,
+            generated_dir=GENERATED_DIR,
+            script_path=script,
+            node_binary=shutil.which("node") or "node",
+            env=os.environ.copy(),
+            timeout_seconds=180,
+        )
+    except Exception as exc:
+        # submit_provider_operation already marks ambiguous provider outcomes
+        # SUBMISSION_UNKNOWN. Only failures before submission (e.g. missing
+        # Node/SDK) are safe to classify as FAILED.
+        current = get_video_job_record(job_id) or {}
+        if current.get("status") not in {"SUBMISSION_UNKNOWN", "COMPLETED", "FAILED"}:
+            app.logger.exception("Could not initialize Wan submission for job %s", job_id)
+            update_video_job(
+                job_id, status="FAILED", message="Video worker could not start",
+                error=str(exc)[:2500]
+            )
+        else:
+            app.logger.warning("Wan submission for job %s needs recovery: %s", job_id, exc)
+        return
+
+    poll_interval = max(5, int(os.getenv("WAN_STATUS_POLL_INTERVAL_SECONDS", "15")))
+    max_wait = max(300, int(os.getenv("WAN_STATUS_MAX_WAIT_SECONDS", "2700")))
+    deadline = time.monotonic() + max_wait
+
+    while time.monotonic() < deadline:
+        try:
+            result = reconcile_provider_operation(
+                job_id,
+                generated_dir=GENERATED_DIR,
+                script_path=script,
+                node_binary=shutil.which("node") or "node",
+                timeout_seconds=180,
+                env=os.environ.copy(),
+            )
+        except Exception as poll_error:
+            # Polling errors are not evidence of provider failure. Keep the
+            # persisted operation and retry only getVideoStatus, never startVideo.
+            app.logger.warning(
+                "Wan status poll for job %s was inconclusive: %s", job_id, poll_error
+            )
+            time.sleep(poll_interval)
+            continue
+
+        status = str(result.get("status", "")).upper()
+        if status == "RUNNING":
+            time.sleep(poll_interval)
+            continue
+        if status == "FAILED":
+            return
+        if status != "COMPLETED":
+            app.logger.warning(
+                "Wan status poll for job %s returned unexpected status %r", job_id, status
+            )
+            time.sleep(poll_interval)
+            continue
+
+        if not output_path.is_file() or output_path.stat().st_size < 1024:
+            update_video_job(
+                job_id, status="SUBMISSION_UNKNOWN",
+                message="Provider completed but the MP4 could not be verified",
+                error="The provider operation is terminal, but its MP4 artifact is missing or too small. Do not resubmit this paid request.",
+            )
+            return
+
         probe_metadata = {}
         probe_warning = None
         try:
-            update_video_job(job_id, message="Measuring the generated MP4 duration and format…")
             probe_metadata = probe_media(output_path, ensure_ffprobe())
         except Exception as probe_error:
             probe_warning = str(probe_error)[:1200]
-            app.logger.warning(
-                "Could not measure generated MP4 metadata for job %s: %s",
-                job_id, probe_warning
-            )
+            app.logger.warning("MP4 probe failed for recovered job %s: %s", job_id, probe_warning)
 
         media_uri = None
         storage_warning = None
         if media_storage_configured():
-            update_video_job(job_id, message="Uploading the finished MP4 to private object storage…")
             try:
+                update_video_job(job_id, message="Uploading the completed MP4 to private object storage…")
                 media_uri = upload_video_file(output_path, job_id)
             except Exception as storage_error:
-                # The provider has already generated (and potentially billed for) this clip.
-                # Preserve the local artifact and mark the job complete rather than prompting
-                # the user to repeat a paid generation.
                 storage_warning = str(storage_error)[:1200]
-                app.logger.exception("Durable media upload failed for job %s", job_id)
+                app.logger.exception("Durable media upload failed for async job %s", job_id)
 
         if media_uri:
             ready_message = "Video ready — saved in durable private object storage"
@@ -606,41 +652,34 @@ def run_video_job(job_id, prompt, duration, aspect_ratio, resolution):
             ready_message = "Video ready — temporary server storage. Configure S3-compatible storage to retain it across redeploys."
         if probe_metadata.get("actual_duration_seconds"):
             ready_message += f" · measured {probe_metadata['actual_duration_seconds']:.2f}s"
-        else:
-            ready_message += " · requested duration used for preview (MP4 probe unavailable)"
+        elif probe_warning:
+            ready_message += " · MP4 probe unavailable"
 
         update_video_job(
-            job_id, status="COMPLETED", message=ready_message,
+            job_id,
+            status="COMPLETED",
+            message=ready_message,
             video_url=media_uri or f"/api/generated/{job_id}",
             download_url=f"/api/generated/{job_id}?download=1",
             error=storage_warning,
             probe_error=probe_warning,
-            **probe_metadata
+            **probe_metadata,
         )
         if media_uri:
-            try:
-                output_path.unlink(missing_ok=True)
-            except OSError:
-                app.logger.warning("Could not remove local MP4 copy for job %s after durable upload", job_id)
-    except subprocess.TimeoutExpired:
-        app.logger.exception("Wan generation timed out for job %s", job_id)
-        update_video_job(
-            job_id, status="SUBMISSION_UNKNOWN",
-            message="Provider submission outcome unknown",
-            error=(
-                "The local worker timed out while waiting for the provider. "
-                "The provider may still be processing or may have accepted a billable request. "
-                "Check provider activity before authorizing another generation."
-            )
-        )
-    except Exception as exc:
-        app.logger.exception("Wan generation job %s failed", job_id)
-        update_video_job(
-            job_id, status="FAILED", message="Video generation failed",
-            error=str(exc)[:3000]
-        )
-    finally:
-        input_path.unlink(missing_ok=True)
+            output_path.unlink(missing_ok=True)
+        return
+
+    # The provider operation remains saved. The owner can safely resume polling
+    # later; never convert a long-running operation into a retryable failure.
+    update_video_job(
+        job_id,
+        status="SUBMISSION_UNKNOWN",
+        message="Provider is still processing; continue checking the saved operation",
+        error=(
+            "The local polling window ended while the provider operation remained active. "
+            "The original operation is saved. Use Check existing provider job; do not submit again."
+        ),
+    )
 
 
 @app.post("/api/generate")
