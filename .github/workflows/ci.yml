@@ -64,9 +64,14 @@ jobs:
       - name: Test synchronized video sequence planning
         run: node --test tests/test_assembly_video_preview.js
       - name: Check video worker JavaScript syntax
-        run: node --check scripts/generate-video.mjs
+        run: |
+          node --check scripts/generate-video.mjs
+          node --check scripts/wan-async.mjs
       - name: Install Node package dependencies
         run: npm install --no-package-lock --no-audit --no-fund
+      - name: Verify async video SDK dependencies
+        run: |
+          node --input-type=module -e "import { experimental_startVideo, experimental_getVideoStatus } from 'ai'; if (typeof experimental_startVideo !== 'function' || typeof experimental_getVideoStatus !== 'function') process.exit(1); console.log('Async video operations available')"
       - name: Smoke-test bundled FFmpeg subtitle burn-in in both aspect ratios
         run: |
           FFMPEG_BIN="$(node -e "process.stdout.write(require('ffmpeg-static'))")"
