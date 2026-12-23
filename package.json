@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "ai": "^6.0.0",
+    "ai": "^7.0.76",
+    "@ai-sdk/gateway": "^4.0.61",
     "ffmpeg-static": "^5.2.0",
     "@w6s/ffprobe-static": "^3.1.1"
   },
