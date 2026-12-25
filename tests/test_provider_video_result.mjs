@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { Response } from 'node-fetch';
 import { writeVideoResult } from '../scripts/provider-video-result.mjs';
 
 const mp4 = Buffer.concat([
@@ -21,8 +20,7 @@ async function withDir(fn) {
 
 test('saves SDK base64 discriminator data', async () => withDir(async (dir) => {
   const output = path.join(dir, 'clip.mp4');
-  const bytes = Buffer.from(mp4).toString('base64');
-  const size = await writeVideoResult({ type: 'base64', data: bytes }, output);
+  const size = await writeVideoResult({ type: 'base64', data: mp4.toString('base64') }, output);
   assert.equal(size, mp4.length);
   assert.deepEqual(await fs.readFile(output), mp4);
 }));
