@@ -3,6 +3,7 @@ import {
   experimental_startVideo as startVideo,
   experimental_getVideoStatus as getVideoStatus
 } from 'ai';
+import { writeVideoResult } from './provider-video-result.mjs';
 
 const [action, inputPath, outputPath] = process.argv.slice(2);
 if (!process.env.AI_GATEWAY_API_KEY) {
@@ -37,18 +38,9 @@ if (action === 'start') {
   if (status === 'completed') {
     const video = result.videos?.[0] || result.video;
     if (!video) throw new Error('Provider reports completion without a video.');
-    let bytes = video.uint8Array;
-    if (!bytes && video.base64) bytes = Buffer.from(video.base64, 'base64');
-    if (!bytes && video.url) {
-      const response = await fetch(video.url);
-      if (!response.ok) throw new Error('Provider video download failed: HTTP ' + response.status);
-      bytes = new Uint8Array(await response.arrayBuffer());
-    }
-    if (!bytes || !outputPath) {
-      throw new Error('Completed provider response has no downloadable video bytes.');
-    }
-    await fs.writeFile(outputPath, bytes);
-    process.stdout.write(JSON.stringify({ status: 'COMPLETED', bytes: bytes.length }));
+    if (!outputPath) throw new Error('An output MP4 path is required for completed results.');
+    const bytes = await writeVideoResult(video, outputPath);
+    process.stdout.write(JSON.stringify({ status: 'COMPLETED', bytes }));
   } else if (status === 'failed' || status === 'error') {
     process.stdout.write(JSON.stringify({
       status: 'FAILED',
