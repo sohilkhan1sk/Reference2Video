@@ -27,11 +27,8 @@ class ProviderReconciliationTests(unittest.TestCase):
             if output_bytes:
                 output_path.write_bytes(b"x" * output_bytes)
             return SimpleNamespace(
-                returncode=0,
-                stdout=json.dumps({"status": status}),
-                stderr="",
+                returncode=0, stdout=json.dumps({"status": status}), stderr=""
             )
-
         return runner
 
     @patch.object(reconciliation, "get_provider_operation")
@@ -50,15 +47,53 @@ class ProviderReconciliationTests(unittest.TestCase):
     @patch.object(reconciliation, "get_provider_operation")
     @patch.object(reconciliation, "record_provider_check")
     @patch.object(reconciliation, "update_video_job")
-    def test_completed_poll_persists_existing_clip(self, update, record, get):
+    @patch.object(reconciliation, "media_storage_configured", return_value=False)
+    def test_completed_poll_keeps_local_clip_without_cloud_storage(self, configured, update, record, get):
         get.return_value = self.saved
         result = reconciliation.reconcile_provider_operation(
             "job-1", generated_dir=self.generated, script_path="wan-async.mjs",
             runner=self.run_poll("COMPLETED", 2048),
         )
         self.assertEqual(result["status"], "COMPLETED")
+        self.assertFalse(result["durable"])
+        self.assertTrue((self.generated / "job-1.mp4").is_file())
+        self.assertEqual(update.call_args.kwargs["video_url"], "/api/generated/job-1")
         record.assert_called_once_with("job-1", "COMPLETED")
+
+    @patch.object(reconciliation, "get_provider_operation")
+    @patch.object(reconciliation, "record_provider_check")
+    @patch.object(reconciliation, "update_video_job")
+    @patch.object(reconciliation, "upload_video_file", return_value="s3://private-bucket/reference2video/clips/job-1.mp4")
+    @patch.object(reconciliation, "media_storage_configured", return_value=True)
+    def test_completed_recovery_uploads_private_media_before_completion(self, configured, upload, update, record, get):
+        get.return_value = self.saved
+        result = reconciliation.reconcile_provider_operation(
+            "job-1", generated_dir=self.generated, script_path="wan-async.mjs",
+            runner=self.run_poll("COMPLETED", 2048),
+        )
+        self.assertTrue(result["durable"])
+        upload.assert_called_once()
+        self.assertEqual(update.call_args.kwargs["video_url"], "s3://private-bucket/reference2video/clips/job-1.mp4")
         self.assertEqual(update.call_args.kwargs["status"], "COMPLETED")
+        self.assertFalse((self.generated / "job-1.mp4").exists())
+        record.assert_called_once_with("job-1", "COMPLETED")
+
+    @patch.object(reconciliation, "get_provider_operation")
+    @patch.object(reconciliation, "record_provider_check")
+    @patch.object(reconciliation, "update_video_job")
+    @patch.object(reconciliation, "upload_video_file", side_effect=RuntimeError("object store unavailable"))
+    @patch.object(reconciliation, "media_storage_configured", return_value=True)
+    def test_storage_failure_keeps_local_clip_and_completes_with_warning(self, configured, upload, update, record, get):
+        get.return_value = self.saved
+        result = reconciliation.reconcile_provider_operation(
+            "job-1", generated_dir=self.generated, script_path="wan-async.mjs",
+            runner=self.run_poll("COMPLETED", 2048),
+        )
+        self.assertFalse(result["durable"])
+        self.assertTrue((self.generated / "job-1.mp4").is_file())
+        self.assertEqual(update.call_args.kwargs["status"], "COMPLETED")
+        self.assertIn("object store unavailable", update.call_args.kwargs["error"])
+        record.assert_called_once_with("job-1", "COMPLETED")
 
     @patch.object(reconciliation, "get_provider_operation")
     @patch.object(reconciliation, "record_provider_check")
@@ -66,9 +101,14 @@ class ProviderReconciliationTests(unittest.TestCase):
     def test_provider_failure_is_terminal(self, update, record, get):
         get.return_value = self.saved
         def runner(args, **kwargs):
-            return SimpleNamespace(returncode=0, stdout='{"status":"FAILED","error":"rejected"}', stderr="")
+            return SimpleNamespace(
+                returncode=0,
+                stdout='{"status":"FAILED","error":"rejected"}',
+                stderr="",
+            )
         result = reconciliation.reconcile_provider_operation(
-            "job-1", generated_dir=self.generated, script_path="wan-async.mjs", runner=runner,
+            "job-1", generated_dir=self.generated, script_path="wan-async.mjs",
+            runner=runner,
         )
         self.assertEqual(result["status"], "FAILED")
         record.assert_called_once_with("job-1", "FAILED", error="rejected")
