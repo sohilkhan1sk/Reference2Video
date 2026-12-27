@@ -11,6 +11,8 @@ from pathlib import Path
 from job_store import update_video_job
 from provider_operations import get_provider_operation, record_provider_check
 from media_store import media_storage_configured, upload_video_file
+from job_store import get_video_job_record
+from provider_media_validation import inspect_recovered_video
 
 TERMINAL = {"COMPLETED", "FAILED"}
 
@@ -69,6 +71,10 @@ def reconcile_provider_operation(
             if not output_path.is_file() or output_path.stat().st_size < 1024:
                 raise RuntimeError("Provider reported completion but no usable MP4 was saved.")
 
+            job_record = get_video_job_record(job_id) or {}
+            measured, probe_warning = inspect_recovered_video(
+                output_path, job_record.get("aspect_ratio")
+            )
             media_uri = None
             storage_warning = None
             if media_storage_configured():
@@ -88,11 +94,16 @@ def reconcile_provider_operation(
                 message = "Video ready — recovered to temporary server storage. Configure S3-compatible storage to retain it across redeploys."
                 video_url = f"/api/generated/{job_id}"
 
+            warnings = [item for item in (probe_warning, storage_warning) if item]
+            if warnings:
+                message += " Verification/storage warning: " + " ".join(warnings)
             update_video_job(
                 job_id, status="COMPLETED", message=message,
                 video_url=video_url,
                 download_url=f"/api/generated/{job_id}?download=1",
-                error=storage_warning,
+                error="; ".join(warnings) or None,
+                probe_error=probe_warning,
+                **measured,
             )
             if media_uri:
                 output_path.unlink(missing_ok=True)
