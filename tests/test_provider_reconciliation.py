@@ -63,9 +63,10 @@ class ProviderReconciliationTests(unittest.TestCase):
     @patch.object(reconciliation, "get_provider_operation")
     @patch.object(reconciliation, "record_provider_check")
     @patch.object(reconciliation, "update_video_job")
+    @patch.object(reconciliation, "object_exists", return_value=True)
     @patch.object(reconciliation, "upload_video_file", return_value="s3://private-bucket/reference2video/clips/job-1.mp4")
     @patch.object(reconciliation, "media_storage_configured", return_value=True)
-    def test_completed_recovery_uploads_private_media_before_completion(self, configured, upload, update, record, get):
+    def test_completed_recovery_verifies_private_media_before_completion(self, configured, upload, exists, update, record, get):
         get.return_value = self.saved
         result = reconciliation.reconcile_provider_operation(
             "job-1", generated_dir=self.generated, script_path="wan-async.mjs",
@@ -73,6 +74,7 @@ class ProviderReconciliationTests(unittest.TestCase):
         )
         self.assertTrue(result["durable"])
         upload.assert_called_once()
+        exists.assert_called_once_with("s3://private-bucket/reference2video/clips/job-1.mp4")
         self.assertEqual(update.call_args.kwargs["video_url"], "s3://private-bucket/reference2video/clips/job-1.mp4")
         self.assertEqual(update.call_args.kwargs["status"], "COMPLETED")
         self.assertFalse((self.generated / "job-1.mp4").exists())
@@ -93,6 +95,26 @@ class ProviderReconciliationTests(unittest.TestCase):
         self.assertTrue((self.generated / "job-1.mp4").is_file())
         self.assertEqual(update.call_args.kwargs["status"], "COMPLETED")
         self.assertIn("object store unavailable", update.call_args.kwargs["error"])
+        record.assert_called_once_with("job-1", "COMPLETED")
+
+
+    @patch.object(reconciliation, "get_provider_operation")
+    @patch.object(reconciliation, "record_provider_check")
+    @patch.object(reconciliation, "update_video_job")
+    @patch.object(reconciliation, "object_exists", return_value=False)
+    @patch.object(reconciliation, "upload_video_file", return_value="s3://private-bucket/reference2video/clips/job-1.mp4")
+    @patch.object(reconciliation, "media_storage_configured", return_value=True)
+    def test_unverified_cloud_upload_keeps_local_clip(self, configured, upload, exists, update, record, get):
+        get.return_value = self.saved
+        result = reconciliation.reconcile_provider_operation(
+            "job-1", generated_dir=self.generated, script_path="wan-async.mjs",
+            runner=self.run_poll("COMPLETED", 2048),
+        )
+        self.assertFalse(result["durable"])
+        self.assertTrue((self.generated / "job-1.mp4").is_file())
+        self.assertEqual(update.call_args.kwargs["status"], "COMPLETED")
+        self.assertIn("could not be verified", update.call_args.kwargs["error"])
+        exists.assert_called_once()
         record.assert_called_once_with("job-1", "COMPLETED")
 
     @patch.object(reconciliation, "get_provider_operation")
