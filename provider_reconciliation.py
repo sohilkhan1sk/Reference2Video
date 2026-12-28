@@ -10,7 +10,7 @@ from pathlib import Path
 
 from job_store import update_video_job
 from provider_operations import get_provider_operation, record_provider_check
-from media_store import media_storage_configured, upload_video_file
+from media_store import media_storage_configured, upload_video_file, object_exists
 from job_store import get_video_job_record
 from provider_media_validation import inspect_recovered_video
 
@@ -80,7 +80,10 @@ def reconcile_provider_operation(
             if media_storage_configured():
                 try:
                     media_uri = upload_video_file(output_path, job_id)
+                    if not object_exists(media_uri):
+                        raise RuntimeError("Object storage upload returned a URI, but the object could not be verified.")
                 except Exception as storage_error:
+                    media_uri = None
                     storage_warning = str(storage_error)[:1200]
 
             record_provider_check(job_id, "COMPLETED")
