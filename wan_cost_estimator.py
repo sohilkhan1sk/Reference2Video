@@ -26,7 +26,7 @@ def _seconds(value, field, *, allow_zero=False):
         raise ValueError(f"{field} must be a number of seconds")
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{field} must be a number of seconds") from None
     if not math.isfinite(number) or number < 0 or (not allow_zero and number == 0):
         raise ValueError(f"{field} must be {'zero or greater' if allow_zero else 'greater than zero'}")
@@ -54,7 +54,8 @@ def estimate_wan_cost(*, mode, resolution, output_seconds,
     if output > 30:
         raise ValueError("Wan 3.0 output duration cannot exceed 30 seconds")
     input_duration = _seconds(
-        input_video_seconds, "input_video_seconds", allow_zero=True
+        input_video_seconds, "input_video_seconds",
+        allow_zero=(mode == "text_to_video"),
     )
     if mode == "text_to_video" and input_duration:
         raise ValueError("text_to_video must not include input video duration")
@@ -64,8 +65,9 @@ def estimate_wan_cost(*, mode, resolution, output_seconds,
     rate = RATES_USD_PER_SECOND[region][resolution]
     billable_input = input_duration if mode == "reference_to_video" else Decimal("0")
     billable_seconds = billable_input + output
-    raw = billable_seconds * rate
-    total = raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    total = (billable_seconds * rate).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
     return {
         "provider": "Alibaba Cloud Model Studio",
         "model": "wan3.0-video",
