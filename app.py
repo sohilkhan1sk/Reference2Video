@@ -31,6 +31,7 @@ from media_store import (
 from provider_operations import init_provider_operations, get_provider_operation
 from provider_reconciliation import reconcile_provider_operation
 from provider_submission import submit_provider_operation
+from wan_cost_estimator import estimate_wan_cost
 
 load_dotenv()
 app = Flask(__name__)
@@ -81,8 +82,64 @@ def owner_token_matches(supplied):
 
 
 def estimate_video_cost(duration, resolution):
-    rate = VIDEO_RATES_USD[resolution]
-    return rate, round(rate * duration, 2)
+    """Server-authoritative Wan text-to-video quote for the configured region."""
+    resolution_map = {
+        "854x480": "480p",
+        "1280x720": "720p",
+        "1920x1080": "1080p",
+    }
+    pricing_region = os.getenv("WAN_PRICING_REGION", "international").strip().lower()
+    estimate = estimate_wan_cost(
+        mode="text_to_video",
+        resolution=resolution_map[resolution],
+        output_seconds=duration,
+        region=pricing_region,
+    )
+    return float(estimate["rate_usd_per_second"]), float(estimate["estimated_cost_usd"])
+
+
+@app.get("/api/video-pricing")
+def get_video_pricing():
+    """Return current server-side list-price estimates; this endpoint never submits jobs."""
+    try:
+        duration = int(request.args.get("duration", "5"))
+    except (TypeError, ValueError):
+        return jsonify(error="Duration must be a whole number of seconds."), 400
+    if duration < 2 or duration > 30:
+        return jsonify(error="Wan 3.0 output duration must be between 2 and 30 seconds."), 400
+    pricing_region = os.getenv("WAN_PRICING_REGION", "international").strip().lower()
+    resolution_map = {
+        "854x480": "480p",
+        "1280x720": "720p",
+        "1920x1080": "1080p",
+    }
+    quotes = {}
+    try:
+        for dimensions, resolution in resolution_map.items():
+            quote = estimate_wan_cost(
+                mode="text_to_video",
+                resolution=resolution,
+                output_seconds=duration,
+                region=pricing_region,
+            )
+            quotes[dimensions] = {
+                "rate_per_second_usd": quote["rate_usd_per_second"],
+                "estimated_cost_usd": quote["estimated_cost_usd"],
+            }
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 503
+    return jsonify(
+        provider="Alibaba Cloud Model Studio via Vercel AI Gateway",
+        model="alibaba/wan-v3.0-video",
+        mode="text_to_video",
+        pricing_region=pricing_region,
+        duration_seconds=duration,
+        currency="USD",
+        quotes=quotes,
+        pricing_basis="Published list-price estimate; account discounts, taxes and gateway charges may differ.",
+        requires_explicit_approval=True,
+        paid_generation_enabled=paid_generation_enabled(),
+    ), 200
 
 
 def get_client():
