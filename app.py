@@ -777,6 +777,27 @@ def generate_video():
         return jsonify(error="A valid generation request ID is required. Refresh the studio and approve the clip again."), 400
 
     rate_per_second, estimated_cost = estimate_video_cost(duration, resolution)
+    # The browser must submit the exact server quote the owner reviewed. Recalculate
+    # here so a stale tab, changed region, duration, or resolution cannot silently
+    # authorize a different estimate.
+    approved_quote = data.get("approved_quote")
+    current_region = os.getenv("WAN_PRICING_REGION", "international").strip().lower()
+    expected_quote = {
+        "pricing_region": current_region,
+        "duration_seconds": duration,
+        "resolution": resolution,
+        "estimated_cost_usd": f"{estimated_cost:.2f}",
+    }
+    if not isinstance(approved_quote, dict) or any(
+        str(approved_quote.get(key, "")) != str(value)
+        for key, value in expected_quote.items()
+    ):
+        return jsonify(
+            error="The price quote changed or is missing. No generation was submitted. Refresh the scene quote, review the new amount, and approve again.",
+            code="stale_quote",
+            current_quote=expected_quote,
+        ), 409
+
     fingerprint_payload = json.dumps({
         "prompt": prompt, "duration": duration, "aspect_ratio": aspect_ratio,
         "resolution": resolution, "provider": VIDEO_PROVIDER, "model": VIDEO_MODEL,
