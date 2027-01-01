@@ -111,3 +111,36 @@ def record_provider_check(job_id, status, error=None):
         if cursor.rowcount != 1:
             raise KeyError(f"Provider operation not found: {job_id}")
     return get_provider_operation(job_id)
+
+
+def list_due_provider_operations(*, older_than_seconds=45, limit=10, max_age_seconds=82800):
+    """List persisted non-terminal operations due for a polling-only recovery pass.
+
+    The 23-hour age bound leaves a safety margin before the documented 24-hour
+    task-ID validity window. This function never contacts the provider.
+    """
+    import time
+
+    if isinstance(older_than_seconds, bool) or int(older_than_seconds) < 0:
+        raise ValueError("older_than_seconds must be zero or greater")
+    if isinstance(limit, bool) or not 1 <= int(limit) <= 50:
+        raise ValueError("limit must be between 1 and 50")
+    if isinstance(max_age_seconds, bool) or int(max_age_seconds) <= 0:
+        raise ValueError("max_age_seconds must be greater than zero")
+    now = time.time()
+    due_before = now - int(older_than_seconds)
+    submitted_after = now - int(max_age_seconds)
+    with job_store._connection() as conn:
+        rows = job_store._execute(
+            conn,
+            """SELECT job_id, provider, model, submitted_at, last_checked_at,
+                      provider_status
+               FROM provider_operations
+               WHERE provider_status IN ('RUNNING', 'UNKNOWN')
+                 AND submitted_at >= ?
+                 AND (last_checked_at IS NULL OR last_checked_at <= ?)
+               ORDER BY COALESCE(last_checked_at, submitted_at) ASC
+               LIMIT ?""",
+            (submitted_after, due_before, int(limit)),
+        ).fetchall()
+    return [dict(row) for row in rows]
