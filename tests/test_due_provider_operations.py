@@ -56,6 +56,34 @@ class DueProviderOperationsTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 provider_operations.list_due_provider_operations(**kwargs)
 
+    def test_lease_excludes_concurrent_reconciler_and_requires_owner_to_release(self):
+        self._job("leased")
+        token = provider_operations.acquire_provider_operation_lease("leased")
+        self.assertTrue(token)
+        self.assertIsNone(provider_operations.acquire_provider_operation_lease("leased"))
+        self.assertFalse(provider_operations.release_provider_operation_lease("leased", "not-owner"))
+        self.assertTrue(provider_operations.release_provider_operation_lease("leased", token))
+        self.assertTrue(provider_operations.acquire_provider_operation_lease("leased"))
+
+    def test_expired_lease_can_be_reclaimed_after_worker_crash(self):
+        self._job("crashed")
+        first = provider_operations.acquire_provider_operation_lease("crashed")
+        self.assertTrue(first)
+        with job_store._connection() as conn:
+            job_store._execute(
+                conn, "UPDATE provider_operation_leases SET lease_until = ? WHERE job_id = ?",
+                (time.time() - 1, "crashed"),
+            )
+        second = provider_operations.acquire_provider_operation_lease("crashed")
+        self.assertTrue(second)
+        self.assertNotEqual(first, second)
+        self.assertFalse(provider_operations.release_provider_operation_lease("crashed", first))
+        self.assertTrue(provider_operations.release_provider_operation_lease("crashed", second))
+
+    def test_terminal_provider_operation_cannot_be_leased(self):
+        self._job("finished", status="COMPLETED")
+        self.assertIsNone(provider_operations.acquire_provider_operation_lease("finished"))
+
 
 if __name__ == "__main__":
     unittest.main()

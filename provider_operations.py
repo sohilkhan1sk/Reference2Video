@@ -5,6 +5,7 @@ the database provider's normal controls; never expose it to the browser.
 """
 import json
 import time
+import uuid
 
 import job_store
 
@@ -29,6 +30,18 @@ def init_provider_operations():
         job_store._execute(conn, """
             CREATE INDEX IF NOT EXISTS idx_provider_operations_status
             ON provider_operations (provider_status, submitted_at)
+        """)
+        job_store._execute(conn, """
+            CREATE TABLE IF NOT EXISTS provider_operation_leases (
+                job_id TEXT PRIMARY KEY,
+                lease_token TEXT NOT NULL,
+                lease_until DOUBLE PRECISION NOT NULL,
+                claimed_at DOUBLE PRECISION NOT NULL
+            )
+        """)
+        job_store._execute(conn, """
+            CREATE INDEX IF NOT EXISTS idx_provider_operation_leases_until
+            ON provider_operation_leases (lease_until)
         """)
 
 
@@ -144,3 +157,46 @@ def list_due_provider_operations(*, older_than_seconds=45, limit=10, max_age_sec
             (submitted_after, due_before, int(limit)),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def acquire_provider_operation_lease(job_id, *, lease_seconds=300):
+    """Atomically acquire a short lease shared by cron and manual reconciliation.
+
+    Returns an opaque token on success, or None when another worker owns a
+    non-expired lease. Expired leases are reclaimable after a worker crash.
+    """
+    if isinstance(lease_seconds, bool) or not 30 <= int(lease_seconds) <= 1800:
+        raise ValueError("lease_seconds must be between 30 and 1800")
+    now = time.time()
+    token = uuid.uuid4().hex
+    with job_store._connection() as conn:
+        row = job_store._execute(
+            conn,
+            """INSERT INTO provider_operation_leases
+                   (job_id, lease_token, lease_until, claimed_at)
+               SELECT job_id, ?, ?, ?
+               FROM provider_operations
+               WHERE job_id = ?
+                 AND provider_status IN ('RUNNING', 'UNKNOWN')
+               ON CONFLICT (job_id) DO UPDATE SET
+                   lease_token = excluded.lease_token,
+                   lease_until = excluded.lease_until,
+                   claimed_at = excluded.claimed_at
+               WHERE provider_operation_leases.lease_until <= ?
+               RETURNING job_id""",
+            (token, now + int(lease_seconds), now, job_id, now),
+        ).fetchone()
+    return token if row else None
+
+
+def release_provider_operation_lease(job_id, lease_token):
+    """Release only the lease owned by this caller."""
+    if not isinstance(lease_token, str) or not lease_token:
+        return False
+    with job_store._connection() as conn:
+        cursor = job_store._execute(
+            conn,
+            "DELETE FROM provider_operation_leases WHERE job_id = ? AND lease_token = ?",
+            (job_id, lease_token),
+        )
+    return cursor.rowcount == 1
