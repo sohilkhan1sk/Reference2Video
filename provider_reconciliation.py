@@ -9,7 +9,12 @@ import tempfile
 from pathlib import Path
 
 from job_store import update_video_job
-from provider_operations import get_provider_operation, record_provider_check
+from provider_operations import (
+    acquire_provider_operation_lease,
+    get_provider_operation,
+    record_provider_check,
+    release_provider_operation_lease,
+)
 from media_store import media_storage_configured, upload_video_file
 from job_store import get_video_job_record
 from provider_media_validation import inspect_recovered_video
@@ -40,6 +45,10 @@ def reconcile_provider_operation(
     current = saved["provider_status"]
     if current in TERMINAL:
         return {"job_id": job_id, "status": current, "reused": True}
+
+    lease_token = acquire_provider_operation_lease(job_id, lease_seconds=300)
+    if not lease_token:
+        return {"job_id": job_id, "status": current, "leased": True}
 
     generated_dir = Path(generated_dir)
     generated_dir.mkdir(parents=True, exist_ok=True)
@@ -144,3 +153,4 @@ def reconcile_provider_operation(
         raise
     finally:
         input_path.unlink(missing_ok=True)
+        release_provider_operation_lease(job_id, lease_token)
